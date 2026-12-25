@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Zero-dependency unit tests for WLF Manager MVP extractor and HTML dashboard."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / ".agents/skills/wlf-season-planner/scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import extract_wlf  # noqa: E402
+import render_dashboard  # noqa: E402
+
+
+def make_sample_save() -> dict:
+    """Create a synthetic, anonymized WLF save structure covering key diagnostics & edge cases."""
+    squad = [
+        {"id": "p1", "name": "Alex Keeper", "age": 27, "role": "GK", "foot": "R", "weakFoot": 2, "rating": 72, "potential": 73, "wage": 500, "value": 400000, "contractEnd": "2028-06-30", "energy": 95, "morale": 80, "matchesPlayed": 10, "seasonMinutes": 900},
+        {"id": "p2", "name": "Sam Leftback", "age": 24, "role": "LB", "foot": "L", "weakFoot": 2, "rating": 70, "potential": 74, "wage": 450, "value": 350000, "contractEnd": "2026-12-31", "energy": 90, "morale": 75, "matchesPlayed": 10, "seasonMinutes": 900},
+        {"id": "p3", "name": "Chris Center", "age": 29, "role": "CB", "foot": "R", "weakFoot": 3, "rating": 74, "potential": 74, "wage": 600, "value": 500000, "contractEnd": "2028-06-30", "energy": 0, "morale": 70, "matchesPlayed": 10, "seasonMinutes": 900, "goal": {"group": "defending", "progress": 50}},
+        {"id": "p4", "name": "Pat Stopper", "age": 23, "role": "CB", "foot": "R", "weakFoot": 3, "rating": 71, "potential": 78, "wage": 420, "value": 450000, "contractEnd": "2029-06-30", "energy": 92, "morale": 82, "matchesPlayed": 10, "seasonMinutes": 900},
+        {"id": "p5", "name": "Jamie Right", "age": 25, "role": "CM", "foot": "R", "weakFoot": 3, "rating": 71, "potential": 74, "wage": 480, "value": 420000, "contractEnd": "2028-06-30", "energy": 88, "morale": 74, "matchesPlayed": 10, "seasonMinutes": 880},
+        {"id": "p6", "name": "Jordan Mid", "age": 26, "role": "CM", "foot": "R", "weakFoot": 3, "rating": 73, "potential": 74, "wage": 550, "value": 520000, "contractEnd": "2028-06-30", "energy": 90, "morale": 78, "matchesPlayed": 10, "seasonMinutes": 900},
+        {"id": "p7", "name": "Taylor Play", "age": 22, "role": "CM", "foot": "L", "weakFoot": 3, "rating": 72, "potential": 81, "wage": 400, "value": 700000, "contractEnd": "2027-06-30", "energy": 91, "morale": 84, "matchesPlayed": 10, "seasonMinutes": 850},
+        {"id": "p8", "name": "Morgan WingL", "age": 21, "role": "LW", "foot": "L", "weakFoot": 2, "rating": 70, "potential": 79, "wage": 380, "value": 600000, "contractEnd": "2029-06-30", "energy": 89, "morale": 80, "matchesPlayed": 9, "seasonMinutes": 720},
+        {"id": "p9", "name": "Casey WingR", "age": 24, "role": "RW", "foot": "L", "weakFoot": 3, "rating": 73, "potential": 76, "wage": 520, "value": 620000, "contractEnd": "2028-06-30", "energy": 87, "morale": 79, "matchesPlayed": 10, "seasonMinutes": 860},
+        {"id": "p10", "name": "Drew Striker", "age": 25, "role": "ST", "foot": "R", "weakFoot": 4, "rating": 75, "potential": 77, "wage": 650, "value": 800000, "contractEnd": "2028-06-30", "energy": 93, "morale": 86, "matchesPlayed": 10, "seasonMinutes": 900, "goals": 8, "assists": 2},
+        {"id": "p11", "name": "Robin Ten", "age": 23, "role": "CAM", "foot": "R", "weakFoot": 3, "rating": 72, "potential": 78, "wage": 500, "value": 640000, "contractEnd": "2028-06-30", "energy": 90, "morale": 81, "matchesPlayed": 10, "seasonMinutes": 870},
+        {"id": "p12", "name": "Leo Wonderkid", "age": 19, "role": "ST", "foot": "R", "weakFoot": 3, "rating": 65, "potential": 82, "wage": 200, "value": 550000, "contractEnd": "2030-06-30", "energy": 98, "morale": 72, "matchesPlayed": 1, "seasonMinutes": 45, "consecutiveBenchMatches": 5},
+        {"id": "p13", "name": "Old Surplus", "age": 31, "role": "CB", "foot": "R", "weakFoot": 2, "rating": 61, "potential": 61, "wage": 400, "value": 80000, "contractEnd": "2027-06-30", "energy": 95, "morale": 50, "unsettled": True},
+        {"id": "p14", "name": "Backup Keeper", "age": 24, "role": "GK", "foot": "R", "weakFoot": 2, "rating": 66, "potential": 69, "wage": 250, "value": 150000, "contractEnd": "2028-06-30", "energy": 100, "morale": 75},
+        {"id": "p15", "name": "Third Portiere", "age": 28, "role": "POR", "foot": "R", "weakFoot": 2, "rating": 60, "potential": 60, "wage": 220, "value": 80000, "contractEnd": "2028-06-30", "energy": 100, "morale": 70},
+        {"id": "p16", "name": "Unrated Trialist", "age": 18, "role": "DM", "foot": "R", "weakFoot": 2, "rating": None, "potential": 70, "wage": 100, "value": 10000, "contractEnd": "2029-06-30", "energy": 100, "morale": 70},
+    ]
+    return {
+        "format": "wlf-career",
+        "savedAt": "2026-10-15T12:00:00Z",
+        "game": "1.0.0",
+        "schema": 1,
+        "career": {
+            "userTeamId": "t1",
+            "seasonYear": 2026,
+            "calendarDate": "2026-10-15",
+            "currentRound": 10,
+            "totalRounds": 38,
+            "attributeMasking": "FULL",
+            "leagues": [
+                {"id": "lg1", "name": "", "shortName": "PREM", "teams": ["t1", "t2"], "totalRounds": 30}
+            ],
+            "teams": [
+                {
+                    "id": "t1",
+                    "name": "Demo United FC",
+                    "country": "ENG",
+                    "leagueId": "lg1",
+                    "boardTarget": "Top 4",
+                    "boardExpectedRank": 4,
+                    "budget": 1_500_000,
+                    "transferBudget": 400_000,
+                    "commercialWeekly": 15000,
+                    "broadcastWeekly": 20000,
+                    "ticketPrice": 28,
+                    "stadiumName": "Demo Park",
+                    "stadiumCapacity": 18000,
+                    "stadiumSponsors": {},
+                    "autoSponsors": True,
+                    "growth": {
+                        "seasons": [
+                            {"season": 2025, "homeMatches": 19, "fillTotal": 16.5, "homeBest": 17900, "sellouts": 7},
+                            {"season": 2026, "homeMatches": 0, "fillTotal": 0, "homeBest": 0, "sellouts": 0},
+                        ]
+                    },
+                    "academy": {
+                        "intake": {"boys": [{"id": "y1", "name": "Young Gem", "age": 16, "role": "CM", "rating": 58, "potential": 86, "potentialBand": "78-88"}]},
+                        "boys": [{"id": "ab1", "name": "Signed Kid", "age": 17, "role": "LB", "rating": 60, "potential": 79}],
+                    },
+                    "reserveSquad": [
+                        {"id": "t1:r2008:11", "born": 2008, "position": "FW", "rating": 62, "potential": 77},
+                    ],
+                },
+                {"id": "t2", "name": "Rival Athletic", "country": "ENG", "leagueId": "lg1", "reputation": 64},
+            ],
+            "playersMap": {
+                "t1": squad,
+                "t2": [{"id": "opp1", "name": "Opp Star", "rating": 78}],
+            },
+            "preseason": {
+                "season": 2026,
+                "offers": [{"date": "2026-07-20", "home": True, "opponentId": "t2"}],
+            },
+            "fixtures": [
+                {"date": "2026-10-08", "matchday": 9, "leagueId": "lg1", "homeTeamId": "t1", "awayTeamId": "t2", "played": True, "homeScore": 2, "awayScore": 1, "xg": [185, 92], "manOfMatch": "p10"},
+                {"date": "2026-10-01", "matchday": 8, "leagueId": "lg1", "homeTeamId": "t2", "awayTeamId": "t1", "played": True, "homeScore": 0, "awayScore": 0, "xg": [110]},
+                {"date": "2026-10-22", "matchday": 11, "leagueId": "lg1", "homeTeamId": "t2", "awayTeamId": "t1", "played": False},
+            ],
+            "tactics": {
+                "formation": "4-2-3-1",
+                "mentality": "Balanced",
+                "tempo": "High",
+                "pressing": "High",
+                "captainId": "p3",
+                "slots": [
+                    {"role": "GK"}, {"role": "LB"}, {"role": "CB"}, {"role": "CB"}, {"role": "RB"},
+                    {"role": "CM"}, {"role": "CM"}, {"role": "LW"}, {"role": "CAM"}, {"role": "RW"}, {"role": "ST"},
+                ],
+                "slotRoles": [None, None, None, None, None, None, None, "insideForward", None, None, None],
+                "lineup": ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p11", "p9", "p10"],
+                "bench": ["p12", "p13"],
+            },
+            "manager": {
+                "name": "Jane Doe",
+                "reputation": 55,
+                "boardConfidence": 82,
+                "matchesManaged": 10,
+                "wins": 7,
+                "draws": 2,
+                "losses": 1,
+                "skills": {"earned": [{"points": 2}], "nodes": ["n1"]},
+            },
+            "scouting": {"known": {"fa1": True}},
+            "freeAgents": [
+                {"id": "fa1", "name": "Scouted Free", "age": 24, "role": "RB", "rating": 72, "potential": 75, "wage": 400},
+                {"id": "fa2", "name": "Hidden Secret", "age": 20, "role": "ST", "rating": 80, "potential": 92, "wage": 300},
+            ],
+            "inboxMessages": [
+                {"date": "2026-10-10", "category": "BOARD", "kind": "BOARD_OBJECTIVES", "priority": "HIGH", "read": False},
+                {"date": "2026-10-09", "category": "BOARD", "kind": "BOARD_SPONSORS", "priority": "HIGH", "read": False, "lines": [{"params": {"sponsor": "NullFee Corp", "years": 6, "fee": None}}]},
+                {"date": "2025-01-01", "category": "OLD", "kind": "OLD_ALERT", "priority": "HIGH", "read": False},
+            ],
+        },
+    }
+
+
+class TestWlfMvp(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.save_path = Path(self.tmpdir.name) / "career.wlf"
+        with gzip.open(self.save_path, "wt", encoding="utf-8") as f:
+            json.dump(make_sample_save(), f)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_extract_digest_flags_calendar_and_fog_of_war(self) -> None:
+        digest = extract_wlf.extract_digest(self.save_path, include_spoilers=False)
+
+        # League display name falls back to shortName, totalRounds uses leagueTotalRounds (30)
+        self.assertEqual(digest["club"]["leagueName"], "PREM")
+        self.assertEqual(digest["club"]["leagueTotalRounds"], 30)
+        self.assertEqual(digest["club"]["totalRounds"], 30)
+
+        # Fog-of-war: only scouted free agent, intake uses potentialBand, friendly opponentAvgOVR is hidden
+        self.assertEqual([p["name"] for p in digest["freeAgentHighlights"]], ["Scouted Free"])
+        self.assertEqual(digest["youth"]["intakeBoys"][0]["potential"], "78-88")
+        self.assertIsNone(digest["preseason"]["friendlyOffers"][0]["opponentAvgOVR"])
+
+        # Calendar-agnostic expiring contracts catch both Dec 2026 and Jun 2027
+        expiring_names = {p["name"] for p in digest["expiringContracts"]}
+        self.assertIn("Sam Leftback", expiring_names)
+        self.assertIn("Taylor Play", expiring_names)
+
+        # Tactical flags: OOP (CM at RB), falsy-zero fatigue (0%), footedness (L-ft insideForward on LW)
+        tflags = "\n".join(digest["tactics"]["tacticalFlags"])
+        self.assertIn("OOP: Jamie Right", tflags)
+        self.assertIn("Fatigue: Chris Center at 0% energy", tflags)
+        self.assertIn("Footedness: Morgan WingL", tflags)
+
+        # Growth flags: capped focus, starved prospect, bench streak, open focus slots
+        gflags = "\n".join(digest["growthAndDev"]["flags"])
+        self.assertIn("Capped Focus: Chris Center", gflags)
+        self.assertIn("Starved Prospect: Leo Wonderkid", gflags)
+        self.assertIn("Bench Streak: Leo Wonderkid", gflags)
+        self.assertIn("Open Focus Slots", gflags)
+
+        # Economy: falls back to last played season (2025, 86.8% fill) instead of empty 2026
+        att = digest["finances"]["lastSeasonAttendance"]
+        self.assertEqual(att["season"], 2025)
+        self.assertEqual(att["homeMatches"], 19)
+        self.assertGreater(att["avgFillPct"], 85)
+        eflags = "\n".join(digest["finances"]["economyFlags"])
+        self.assertIn("High Stadium Fill", eflags)
+        self.assertIn("NullFee Corp", eflags)
+        self.assertIn("Stadium / Sponsors", eflags)
+        self.assertNotIn("Stadio", eflags)
+
+        # Surplus GK detects localized POR as 3rd keeper
+        sell_names = {s["name"] for s in digest["marketAudit"]["sellCandidates"]}
+        self.assertIn("Third Portiere", sell_names)
+
+        # Unnamed reserve prospect gets fallback name and computed age (2026 - 2008 = 18)
+        reserve = digest["youth"]["topReserveProspects"][0]
+        self.assertEqual(reserve["name"], "Reserve #11 (b.2008)")
+        self.assertEqual(reserve["age"], 18)
+
+        # Stable content-addressed action IDs (not positional tac-0)
+        action_ids = {item["id"] for item in digest["actionItems"]}
+        self.assertIn("mgr:free-skill-points", action_ids)
+        self.assertIn("tac:fatigue:chris-center", action_ids)
+        self.assertIn("tac:oop:jamie-right:rb", action_ids)
+
+        # Calendar-agnostic inbox window excludes stale 2025 message
+        kinds = [m["kind"] for m in digest["recentInboxAlerts"]]
+        self.assertEqual(kinds, ["BOARD_OBJECTIVES", "BOARD_SPONSORS"])
+
+    def test_redact_and_spoilers(self) -> None:
+        digest = extract_wlf.extract_digest(self.save_path, include_spoilers=True, redact=True)
+        self.assertEqual(digest["meta"]["savePath"], "career.wlf")
+        self.assertEqual(digest["manager"]["name"], "Manager")
+        fa_names = [p["name"] for p in digest["freeAgentHighlights"]]
+        self.assertEqual(set(fa_names), {"Scouted Free", "Hidden Secret"})
+        self.assertEqual(digest["youth"]["intakeBoys"][0]["potential"], 86)
+        self.assertEqual(digest["preseason"]["friendlyOffers"][0]["opponentAvgOVR"], 78.0)
+
+    def test_windows_locked_indexeddb_fallback_and_os_roots(self) -> None:
+        locked_blob = Path(self.tmpdir.name) / "locked_blob"
+        locked_blob.write_bytes(b"wlfRawDeflateUtf8_locked")
+        candidates = [
+            extract_wlf.SaveSpec(path=locked_blob, source_kind="indexeddb-live"),
+            extract_wlf.SaveSpec(path=self.save_path, source_kind="cloud"),
+        ]
+        orig_decode = extract_wlf._decode_single_save
+
+        def side_effect(spec: extract_wlf.SaveSpec):
+            if spec.path == locked_blob:
+                raise PermissionError("file locked by game")
+            return orig_decode(spec)
+
+        with mock.patch.object(extract_wlf, "_decode_single_save", side_effect=side_effect):
+            root, active = extract_wlf.load_career_root(candidates)
+        self.assertEqual(active.source_kind, "cloud")
+        self.assertEqual(root["career"]["userTeamId"], "t1")
+
+        # OS-specific roots don't mix Linux paths into Windows
+        win_roots = extract_wlf.candidate_wlf_roots(platform_name="win32")
+        self.assertTrue(all("steamapps" not in str(p) for p in win_roots))
+        mac_roots = extract_wlf.candidate_wlf_roots(platform_name="darwin")
+        self.assertEqual(len(mac_roots), 1)
+        self.assertIn("Application Support", str(mac_roots[0]))
+
+    def test_render_html_summary_and_presets(self) -> None:
+        digest = extract_wlf.extract_digest(self.save_path, include_spoilers=False)
+        summary = extract_wlf.format_markdown_summary(digest)
+        self.assertIn("Demo United FC", summary)
+        self.assertIn("Round 10/30", summary)
+        self.assertIn("OOP: Jamie Right", summary)
+
+        html_out = render_dashboard.render_html(digest)
+        self.assertIn("Demo United FC — Season 2026 WLF Command Center", html_out)
+        self.assertIn("Priority Contract Renewals", html_out)
+        self.assertIn("Positional Depth Audit", html_out)
+        self.assertIn("Reserve #11 (b.2008)", html_out)
+
+        # Validate embedded JS syntax with Node if installed
+        m = re.search(r"<script>([\s\S]*)</script>", html_out)
+        self.assertIsNotNone(m)
+        if shutil.which("node"):
+            proc = subprocess.run(
+                ["node", "-e", "new Function(process.argv[1]);", m.group(1)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"Invalid JS in HTML: {proc.stderr}")
+
+        # Validate bundled starter training plan presets
+        preset_files = sorted((REPO_ROOT / "presets/training-plans").glob("*.json"))
+        self.assertEqual(len(preset_files), 2)
+        for pfile in preset_files:
+            data = json.loads(pfile.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("format"), "wlf-training")
+            self.assertEqual(len(data["plan"]["days"]), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

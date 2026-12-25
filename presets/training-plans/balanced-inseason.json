@@ -1,0 +1,22 @@
+{
+  "format": "wlf-training",
+  "version": 1,
+  "plan": {
+    "id": "tp_wlf_balanced_inseason",
+    "name": "Balanced In-Season",
+    "days": [
+      ["strength", "crossing", "rest"],
+      ["pressing", "finishing", "rest"],
+      ["speed", "matchPrep", "rest"],
+      ["recovery", "rest", "rest"],
+      ["matchPrep", "smallSided", "rest"],
+      ["crossing", "finishing", "rest"],
+      ["passing", "rest", "rest"]
+    ],
+    "roles": ["build", "build", "build", "build", "build", "build", "build"],
+    "build": ["finishing", "crossing", "rest"],
+    "pre": ["matchPrep", "activation", "rest"],
+    "post": ["recovery", "rest", "rest"],
+    "match": "activation"
+  }
+}

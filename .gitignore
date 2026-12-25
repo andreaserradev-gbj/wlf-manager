@@ -1,0 +1,17 @@
+# Personal career data, generated reports, digests, and custom plans (never commit)
+local/
+*.wlf
+*-digest.json
+wlf-digest.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

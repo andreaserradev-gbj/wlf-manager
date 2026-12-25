@@ -1,0 +1,22 @@
+{
+  "format": "wlf-training",
+  "version": 1,
+  "plan": {
+    "id": "tp_wlf_preseason_buildup",
+    "name": "Pre-Season Build-Up",
+    "days": [
+      ["strength", "crossing", "rest"],
+      ["finishing", "smallSided", "rest"],
+      ["speed", "crossing", "matchPrep"],
+      ["endurance", "finishing", "rest"],
+      ["matchPrep", "pressing", "rest"],
+      ["speed", "crossing", "finishing"],
+      ["strength", "smallSided", "passing"]
+    ],
+    "roles": ["build", "build", "build", "build", "build", "build", "build"],
+    "build": ["finishing", "crossing", "rest"],
+    "pre": ["speed", "matchPrep", "rest"],
+    "post": ["recovery", "rest", "rest"],
+    "match": "activation"
+  }
+}

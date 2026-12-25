@@ -1,0 +1,73 @@
+# World League Football — Game Mechanics Reference
+
+Concise, community-maintained reference for **World League Football** (Steam AppID `5484940`). Grounded in the WLF save schema and official docs (`thisiswlf.com` / `worldleaguefootball.wiki`).
+
+> **Important — Not Football Manager:** Do not invent Football Manager roles (e.g., *Mezzala*, *Raumdeuter*, *Segundo Volante*), FM-specific menus, or FM attribute scales. Stick to the WLF mechanics and fields below, and rely on exact numbers from `local/digest.json`.
+
+---
+
+## 1. Tactics & Familiarity
+
+- **Tactical levers:** `formation`, `mentality`, `aggression`, `buildUp`, `attackPlan`, `defencePlan`, `tempo`, `line`, `pressing`, `width`, `setPieces`, `momentPlans`, and saved multi-shape `plans` (Plan A / Plan B).
+- **Player roles in saves:** `GK`, `DL`/`LB`, `DC`/`CB`, `DR`/`RB`, `WBL`, `WBR`, `DM`, `MC`/`CM`, `ML`, `MR`, `AM`/`AMC`, `AML`/`LW`, `AMR`/`RW`, `ST` (localized saves may also store Italian codes such as `POR`, `TS`, `TD`, `CC`, `CS`, `CD`, `TRQ`, `AS`, `AD`, `ATT`).
+- **Wide role footedness:** Wide slots (`LW`/`RW`) with `insideForward` generally want an inverted foot (right-footed on `LW`, left-footed on `RW`) unless `weakFoot >= 4`; `touchline` wingers want their natural foot on the flank.
+- **Three pillars of Tactical Familiarity:**
+  1. **Style Fit (`styleFit`):** Largest share of fluidity — tracks your squad's fit to your primary style (e.g., `PRESS`, `POSSESSION`) and Plan B (`planBStyle` / `planBFit`).
+  2. **Formation & Pattern Familiarity (`F:<formation>`, `P:*`, `M:*`):** Builds via training and matches. Shifting to a neighboring shape (e.g., `4-3-3` ↔ `4-2-3-1`) retains much more fluidity than a full structural overhaul. Keeping a trained Plan B lets you switch mid-season without tanking fluidity.
+  3. **Set-Piece Familiarity (`S:cornerFor:*`, `S:cornerAgainst:*`, `S:freeKickFor:*`, `S:freeKickAgainst:*`):** Preparation for attacking and defensive corners/free kicks.
+- **Match load & fatigue:** High pressing, aggressive tackling, and high tempo drain player `energy` fast. Rotate starters below `82%` energy before congested fixture runs.
+
+---
+
+## 2. Training & Player Development
+
+- **Six focus groups (`training.focus`, `0.0–1.0`):** `endurance`, `strength`, `speed`, `passing`, `finishing`, `crossing`. Watch for neglected groups (`< 0.35`) while others are maxed (`> 0.85`).
+- **Weekly training plan sessions (`wlf-training` JSON format):**
+  - 7 days × 3 slots (`days`), plus contextual templates (`build`, `pre`, `post`, `match`).
+  - Valid session IDs: `strength`, `endurance`, `speed`, `passing`, `finishing`, `crossing`, `pressing`, `smallSided`, `matchPrep`, `activation`, `recovery`, `rest`.
+- **Pre-season camp & friendlies:** Booking a pre-season camp (`training.camp`) builds fitness protection (`guard`) into the opening months. Avoid scheduling friendlies within 4 days of the first competitive match.
+- **Individual Focus (`individualGoal` / `goal`):** Up to **5** active focus slots. Reassign slots held by capped players (`potGap <= 1`) to younger players with large `potGap`.
+- **Playing time & morale:** High-upside youngsters (`age <= 22`, `potGap >= 8`) need real minutes (start in favourable fixtures, move to reserves, or loan). Long `benchStreak` (`>= 4` consecutive benched matches) erodes morale and risks `ROLE_PROMISE_BROKEN` / `unsettled`.
+
+---
+
+## 3. Youth, Academy & Reserves
+
+- **Four youth layers:**
+  1. **Youth Intake (`academy.intake.boys`):** Trial intake prospects; under fog-of-war (`attributeMasking: FULL`), potential is shown as a `potentialBand` before signing.
+  2. **Signed Academy (`academy.boys`):** Named club youth developing inside the academy.
+  3. **Reserve Squad (`reserveSquad`) & U19 (`academySquad`):** Larger developmental pools (in saves, entries may store `id` + birth year `born` without a display name).
+- **Adaptation bonus:** Academy graduates adapt to club tactical familiarity faster than external signings.
+- **Satellite academies:** Clubs can found satellite academies abroad on the world map to develop low-wage prospects in high-talent regions.
+
+---
+
+## 4. Scouting, Transfers & Contracts
+
+- **Fog-of-war (`attributeMasking`):** Unscouted players have masked attributes (`scouting.known`). Send scouts to uncover true ratings, weaknesses, and wage demands before bidding.
+- **Medical checks:** Run medical checks before finalizing transfers to catch hidden injury risks or negotiate a lower fee.
+- **Contract renewals:** Renew high-`potGap` core players well before their final 6 months (Bosman free-transfer risk). Offload unhappy, transfer-listed, or high-wage surplus depth (including 3rd+ first-team GKs).
+- **Deadline Day:** Moves hour-by-hour; complete primary signings early so late medicals or permits don't collapse deals.
+
+---
+
+## 5. Economy, Facilities & Sponsors
+
+- **Five club facilities (`facilities.levels`):** `TRAINING`, `COACHING`, `MEDICAL`, `SCOUTING`, `ACADEMY`. The save tracks per-season impact (`injuryDays`, `youngGrowth`, `decline`, `energy`).
+- **Financial guardrails:**
+  - Keep annual wages healthy relative to estimated revenue (flag above `~55%`).
+  - Maintain a cash buffer of at least **8 weeks of wages** before paying upfront transfer fees.
+  - Account for scheduled transfer instalments (`payables`) and weekly `bankLoan` repayments.
+- **Stadium & pricing:** Compare `ticketPrice` / `seasonTicketPrice` against `lastSeasonAttendance.avgFillPct` (`>= 82%` → test raising ticket prices; `< 55%` → test lowering). Check for empty `stadiumSponsors` naming/stand slots.
+- **Sponsor traps:** Watch `autoSponsors` and `BOARD_SPONSORS` inbox offers — avoid locking 5–10 year deals right before promotion or a major reputation jump.
+
+---
+
+## 6. Manager Progression
+
+- **Ability points (`manager.skills`):** Earned from starting points, coaching licences (`LICENCE_C`, `LICENCE_B`, `LICENCE_A`), meeting board targets (`TARGET_MET`), and trophies (`TITLE`).
+- **Skill tree branches:** Spent across four node trees (`A`, `B`, `C`, `D` — e.g., `A1..A4`, `B1..`, `C1..`, `D1..`). Always check `manager.skills.freePoints` so earned points don't sit idle.
+
+---
+
+*Spot an outdated rule or a new mechanic after a WLF patch? Pull requests to improve this file are welcome!*
