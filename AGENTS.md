@@ -18,3 +18,18 @@ python3 wlf.py --out local/digest.json --html
 # Fast terminal/Markdown pulse (no LLM needed)
 python3 wlf.py --summary
 ```
+
+## Release Workflow
+
+`VERSION` and `CHANGELOG.md` are the source of truth for releases (mirrored from `dev-workflow`):
+
+1. Bump the semver in `VERSION` whenever `wlf.py` or `.agents/` changes.
+2. Scaffold or write the matching `## vX.Y.Z - YYYY-MM-DD` entry under `<!-- LOCAL-RELEASES-START -->` in `CHANGELOG.md`:
+   ```bash
+   python3 scripts/scaffold_release_notes.py
+   ```
+3. Commit and push to `main`. GitHub Actions (`.github/workflows/release-on-main.yml`) runs unit tests and automatically creates the `vX.Y.Z` GitHub Release from the local changelog entry.
+4. Activate local git hooks once per clone (`pre-commit` runs tests; `pre-push` enforces version bumps, changelog entries, and GitHub release sync):
+   ```bash
+   bash scripts/setup.sh
+   ```

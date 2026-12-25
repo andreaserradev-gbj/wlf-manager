@@ -1,0 +1,9 @@
+#!/bin/sh
+#
+# Pre-commit hook: run unit tests before committing.
+
+if ! python3 -m unittest discover -s tests -v; then
+  echo ""
+  echo "ERROR: Unit tests failed. Fix the issues before committing."
+  exit 1
+fi

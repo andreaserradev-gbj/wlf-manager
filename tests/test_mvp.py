@@ -261,14 +261,16 @@ class TestWlfMvp(unittest.TestCase):
         self.assertIn("Positional Depth Audit", html_out)
         self.assertIn("Reserve #11 (b.2008)", html_out)
 
-        # Validate embedded JS syntax with Node if installed
+        # Validate embedded JS syntax with Node via stdin (avoids Windows 32 KB argv limit)
         m = re.search(r"<script>([\s\S]*)</script>", html_out)
         self.assertIsNotNone(m)
         if shutil.which("node"):
             proc = subprocess.run(
-                ["node", "-e", "new Function(process.argv[1]);", m.group(1)],
+                ["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+                input=m.group(1),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=f"Invalid JS in HTML: {proc.stderr}")
@@ -280,6 +282,18 @@ class TestWlfMvp(unittest.TestCase):
             data = json.loads(pfile.read_text(encoding="utf-8"))
             self.assertEqual(data.get("format"), "wlf-training")
             self.assertEqual(len(data["plan"]["days"]), 7)
+
+    def test_release_version_and_changelog_extraction(self) -> None:
+        scripts_dir = REPO_ROOT / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import extract_release_notes  # noqa: E402
+
+        version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        notes = extract_release_notes.extract_notes(version, changelog)
+        self.assertTrue(len(notes.strip()) > 0)
+        self.assertIn("###", notes)
 
 
 if __name__ == "__main__":
