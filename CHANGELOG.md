@@ -40,4 +40,14 @@ All notable changes to this project will be documented in this file.
 
 <!-- GITHUB-RELEASES-START -->
 
+## v0.1.1 - 2026-12-25
+
+### Added
+
+- **Automated release pipeline (`dev-workflow` style):** Added `VERSION`, `CHANGELOG.md` (local + GitHub synced sections), Python release helper scripts (`scripts/scaffold_release_notes.py`, `scripts/extract_release_notes.py`, `scripts/sync_changelog.py`), `.githooks/` (`pre-commit` + `pre-push` version & changelog enforcement), and `.github/workflows/release-on-main.yml` for automatic GitHub Releases on `main`.
+
+### Fixed
+
+- **Windows unit-test JS syntax check (`WinError 206`):** Passed rendered dashboard JavaScript to `node` via `stdin` instead of `argv` in `tests/test_mvp.py`, avoiding Windows' 32 KB command-line limit.
+
 <!-- GITHUB-RELEASES-END -->
