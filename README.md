@@ -2,7 +2,9 @@
 
 A read-only career companion, interactive HTML dashboard generator, and AI agent skill for **World League Football** (Steam AppID `5484940`).
 
-Turn your local `.wlf` save (or live in-game Electron `IndexedDB` snapshot) into a sleek single-file **Season Command Center** in seconds — with zero dependencies beyond Python 3 — or pair it with your favorite AI coding agent or web LLM for deep tactical, growth, financial, and transfer advice.
+**[Launch the Web App (No Install Required) → https://andreaserradev-gbj.github.io/wlf-manager/](https://andreaserradev-gbj.github.io/wlf-manager/)**
+
+Turn your local `.wlf` save (or live in-game Electron `IndexedDB` snapshot) into a sleek single-file **Season Command Center** in seconds — directly in your browser or locally with Python 3 (zero dependencies) — or pair it with your favorite AI coding agent or web LLM for deep tactical, growth, financial, and transfer advice.
 
 > **100% Read-Only & Spoiler-Free by Default**
 > - Never writes to or modifies `career.wlf`, `IndexedDB`, or any game folder.

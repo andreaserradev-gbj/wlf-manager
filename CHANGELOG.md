@@ -40,6 +40,20 @@ All notable changes to this project will be documented in this file.
 
 <!-- GITHUB-RELEASES-START -->
 
+## v0.2.0 - 2026-12-25
+
+### Added
+
+- **Zero-install drag-and-drop GitHub Pages web app (`web/`):** 100% client-side, read-only, strictly spoiler-free Season Command Center supporting dropped `.wlf` (gzip), live Electron `IndexedDB` raw-deflate blobs, plain `.json` saves, pre-extracted `digest.json`, and an anonymized **Try Demo Save** mode with zero external CDNs or uploads.
+- **Browser save extractor & 1:1 Python-vs-JS parity suite (`web/wlf-extractor.js`, `tests/test_web.py`):** Mirrors `extract_wlf.py` in vanilla JavaScript using native `DecompressionStream`, verified byte-for-byte / dict-for-dict against Python across all save formats and redaction modes.
+- **Local `digest.json` export & OS save-path helper:** Sticky utility bar with manager-name/path redaction toggle, one-click `Blob` download of `<club>-<season>-digest.json`, Web LLM prompt link, and auto-detected Windows/macOS/Linux save-path copy tabs.
+- **Static site assembler & CI-gated Pages deploy (`scripts/build_pages.py`, `.github/workflows/pages.yml`):** Assembles `_site/` (gitignored) from `web/`, canonical skill assets, and generated `demo-save.json` with `--serve` local preview; deploys automatically on `main` after passing unit and Node parity tests.
+
+### Changed
+
+- **Shared single-source dashboard assets:** Extracted canonical `dashboard.css` and re-entrant `window.renderWlfDashboard(digest, rootEl, options)` into `.agents/skills/wlf-season-planner/scripts/assets/` and refactored `render_dashboard.py` to inline them so CLI `--html` and the web app share one UI implementation.
+- **CI & release guardrails:** Added Node.js 22 setup to `.github/workflows/test.yml` and `.github/workflows/release-on-main.yml`, and extended `.githooks/pre-push` to enforce `VERSION` + `CHANGELOG.md` updates on `web/` changes.
+
 ## v0.1.1 - 2026-12-25
 
 ### Added
