@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Zero-dependency Node parity and browser extractor tests for WLF Manager web app."""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / ".agents/skills/wlf-season-planner/scripts"
+ASSETS_DIR = SCRIPTS_DIR / "assets"
+WEB_DIR = REPO_ROOT / "web"
+
+for p in (SCRIPTS_DIR, REPO_ROOT / "tests", REPO_ROOT / "scripts"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import build_pages  # noqa: E402
+import extract_wlf  # noqa: E402
+from test_mvp import make_sample_save  # noqa: E402
+
+
+def _encode_leb128(value: int) -> bytes:
+    out = bytearray()
+    n = value
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def _make_indexeddb_blob(payload_dict: dict) -> bytes:
+    raw = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+    compressor = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-15)
+    compressed = compressor.compress(raw) + compressor.flush()
+    header = b"\x00wlfRawDeflateUtf8\x00\x22\x04data\x42" + _encode_leb128(len(compressed))
+    return header + compressed + b"\x00\x00"
+
+
+class TestWlfWebExtractor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.node_path = shutil.which("node")
+        if not cls.node_path:
+            if os.environ.get("CI", "").lower() == "true":
+                raise AssertionError("Node.js is required in CI to run web parity tests.")
+            raise unittest.SkipTest("Node.js not installed locally; skipping JS parity tests.")
+
+    def _run_node(self, script: str, payload: dict | str) -> subprocess.CompletedProcess[str]:
+        stdin_text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        return subprocess.run(
+            [self.node_path, "-e", script],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    def _run_js_extract(
+        self,
+        raw_bytes: bytes,
+        *,
+        decode_options: dict | None = None,
+        extract_options: dict | None = None,
+    ) -> dict:
+        runner = f"""
+const fs = require('fs');
+const ext = require({json.dumps(str(WEB_DIR / "wlf-extractor.js"))});
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+(async () => {{
+  try {{
+    const buf = Buffer.from(input.b64, 'base64');
+    const decoded = await ext.decodeSaveBuffer(buf, input.decodeOptions || {{}});
+    if (decoded.isDigest) {{
+      process.stdout.write(JSON.stringify({{ ok: true, isDigest: true, sourceKind: decoded.sourceKind, digest: decoded.digest }}));
+      return;
+    }}
+    const opts = Object.assign({{ sourceKind: decoded.sourceKind }}, input.extractOptions || {{}});
+    const digest = ext.extractDigestFromRoot(decoded.root, opts);
+    process.stdout.write(JSON.stringify({{ ok: true, isDigest: false, sourceKind: decoded.sourceKind, digest }}));
+  }} catch (err) {{
+    process.stdout.write(JSON.stringify({{ ok: false, error: err && err.message ? err.message : String(err) }}));
+  }}
+}})();
+"""
+        proc = self._run_node(
+            runner,
+            {
+                "b64": base64.b64encode(raw_bytes).decode("ascii"),
+                "decodeOptions": decode_options or {},
+                "extractOptions": extract_options or {},
+            },
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Node execution failed: {proc.stderr}")
+        return json.loads(proc.stdout)
+
+    def test_js_syntax_valid(self) -> None:
+        for js_path in (ASSETS_DIR / "dashboard.js", WEB_DIR / "wlf-extractor.js", WEB_DIR / "app.js"):
+            src = js_path.read_text(encoding="utf-8")
+            proc = self._run_node("new Function(require('fs').readFileSync(0, 'utf8'));", src)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=f"JS syntax error in {js_path}: {proc.stderr}",
+            )
+
+    def test_parity_gzip_wlf_spoiler_free_and_redacted(self) -> None:
+        sample = make_sample_save()
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "career.wlf"
+            raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+            save_path.write_bytes(raw_gz)
+
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False, redact=False)
+            js_res = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "redact": False, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertFalse(js_res["isDigest"])
+            self.assertEqual(js_res["sourceKind"], "cloud")
+            self.assertEqual(js_res["digest"], py_digest)
+
+            # Spot-check key invariants on JS digest too
+            js_digest = js_res["digest"]
+            self.assertEqual([p["name"] for p in js_digest["freeAgentHighlights"]], ["Scouted Free"])
+            self.assertEqual(js_digest["youth"]["intakeBoys"][0]["potential"], "78-88")
+            self.assertIsNone(js_digest["preseason"]["friendlyOffers"][0]["opponentAvgOVR"])
+            self.assertIn("Fatigue: Chris Center at 0% energy", "\n".join(js_digest["tactics"]["tacticalFlags"]))
+            self.assertIn("Third Portiere", {s["name"] for s in js_digest["marketAudit"]["sellCandidates"]})
+            self.assertEqual(js_digest["finances"]["lastSeasonAttendance"]["season"], 2025)
+
+            # Redacted parity
+            py_redacted = extract_wlf.extract_digest(save_path, include_spoilers=False, redact=True)
+            js_redacted = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "redact": True, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_redacted["ok"], msg=js_redacted)
+            self.assertEqual(js_redacted["digest"], py_redacted)
+            self.assertEqual(js_redacted["digest"]["manager"]["name"], "Manager")
+            self.assertEqual(js_redacted["digest"]["meta"]["savePath"], "career.wlf")
+
+    def test_parity_plain_json_save(self) -> None:
+        sample = make_sample_save()
+        raw_json = json.dumps(sample, ensure_ascii=False).encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            json_path = Path(tmp) / "career.json"
+            json_path.write_bytes(raw_json)
+
+            py_digest = extract_wlf.extract_digest(json_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                raw_json,
+                extract_options={"includeSpoilers": False, "savePath": str(json_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["sourceKind"], "json")
+            self.assertEqual(js_res["digest"], py_digest)
+
+    def test_parity_indexeddb_raw_deflate_blob(self) -> None:
+        sample = make_sample_save()
+        career_only = dict(sample["career"])
+        career_only["schemaVersion"] = 1
+        blob_bytes = _make_indexeddb_blob(career_only)
+        with tempfile.TemporaryDirectory() as tmp:
+            blob_path = Path(tmp) / "12"
+            blob_path.write_bytes(blob_bytes)
+            # Set exact integer mtime so Python isoformat() and JS formatUtcIso() match identically
+            mtime_sec = 1760529600  # 2025-10-15T12:00:00+00:00
+            os.utime(blob_path, (mtime_sec, mtime_sec))
+
+            py_digest = extract_wlf.extract_digest(blob_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                blob_bytes,
+                decode_options={"lastModified": mtime_sec * 1000},
+                extract_options={"includeSpoilers": False, "savePath": str(blob_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["sourceKind"], "indexeddb-live")
+            self.assertEqual(js_res["digest"], py_digest)
+
+        # Also test IndexedDB blob wrapping a full {format, career} object
+        wrapped_blob = _make_indexeddb_blob(sample)
+        with tempfile.TemporaryDirectory() as tmp:
+            blob_path = Path(tmp) / "13"
+            blob_path.write_bytes(wrapped_blob)
+            py_digest = extract_wlf.extract_digest(blob_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                wrapped_blob,
+                extract_options={"includeSpoilers": False, "savePath": str(blob_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["sourceKind"], "gzip-json")
+            self.assertEqual(js_res["digest"], py_digest)
+
+    def test_digest_json_passthrough_and_default_browser_source(self) -> None:
+        sample = make_sample_save()
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "career.wlf"
+            save_path.write_bytes(gzip.compress(json.dumps(sample).encode("utf-8")))
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False)
+
+        digest_bytes = json.dumps(py_digest, ensure_ascii=False).encode("utf-8")
+        js_res = self._run_js_extract(digest_bytes)
+        self.assertTrue(js_res["ok"], msg=js_res)
+        self.assertTrue(js_res["isDigest"])
+        self.assertEqual(js_res["digest"], py_digest)
+
+        # Verify default sourceKind in extractDigestFromRoot is "browser-file"
+        script = f"""
+const ext = require({json.dumps(str(WEB_DIR / "wlf-extractor.js"))});
+const root = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const d = ext.extractDigestFromRoot(root);
+process.stdout.write(JSON.stringify({{
+  sourceKind: d.meta.sourceKind,
+  spoilersIncluded: d.meta.spoilersIncluded,
+  r1: ext.pyRound(2.5),
+  r2: ext.pyRound(3.5),
+  r3: ext.pyRound(1.25, 1),
+  r4: ext.pyRound(1.35, 1),
+}}));
+"""
+        proc = self._run_node(script, sample)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["sourceKind"], "browser-file")
+        self.assertFalse(res["spoilersIncluded"])
+        self.assertEqual(res["r1"], 2)
+        self.assertEqual(res["r2"], 4)
+        self.assertEqual(res["r3"], 1.2)
+        self.assertEqual(res["r4"], 1.4)
+
+    def test_corrupt_and_unrecognized_file_errors(self) -> None:
+        cases = [
+            ("empty", b""),
+            ("garbage", b"\x00\x01\x02not a wlf save\xff\xfe"),
+            ("bad_gzip", b"\x1f\x8b\x08\x00corrupt-gzip-data"),
+            ("truncated_idb", b"\x22\x04data\x42\x7fshort"),
+            ("wrong_json", json.dumps({"hello": "world"}).encode("utf-8")),
+        ]
+        for label, raw in cases:
+            with self.subTest(case=label):
+                res = self._run_js_extract(raw)
+                self.assertFalse(res["ok"], msg=f"Expected failure for {label}, got {res}")
+                self.assertTrue(len(res["error"]) > 10)
+
+    def test_build_pages_site_and_demo_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "_site"
+            built = build_pages.build_site(out_dir)
+            self.assertEqual(built, out_dir.resolve())
+
+            # Required static outputs exist
+            self.assertTrue((out_dir / ".nojekyll").is_file())
+            self.assertTrue((out_dir / "index.html").is_file())
+            self.assertTrue((out_dir / "demo-save.json").is_file())
+
+            # Canonical skill assets copied byte-for-byte
+            for asset_name in ("dashboard.css", "dashboard.js"):
+                canonical_bytes = (ASSETS_DIR / asset_name).read_bytes()
+                built_bytes = (out_dir / "assets" / asset_name).read_bytes()
+                self.assertEqual(
+                    built_bytes,
+                    canonical_bytes,
+                    msg=f"Built asset mismatch for {asset_name}",
+                )
+
+            # All local <link href=...> and <script src=...> references resolve & zero external CDNs
+            html_text = (out_dir / "index.html").read_text(encoding="utf-8")
+            asset_refs = re.findall(r"""(?:<link[^>]+href|<script[^>]+src)=["']([^"']+)["']""", html_text)
+            self.assertTrue(len(asset_refs) >= 5, msg=f"Unexpected asset refs: {asset_refs}")
+            for ref in asset_refs:
+                self.assertTrue(ref.startswith("./"), msg=f"Asset reference must be relative './...': {ref}")
+                target = (out_dir / ref[2:]).resolve()
+                self.assertTrue(target.is_file(), msg=f"Missing referenced asset {ref} -> {target}")
+
+            # Public web UI stays strictly spoiler-free (no spoilers toggle)
+            self.assertNotIn("spoilers-toggle", html_text.lower())
+            self.assertNotIn("includespoilers: true", (out_dir / "app.js").read_text(encoding="utf-8").lower())
+
+            # Generated demo-save.json extracts cleanly via web/wlf-extractor.js (spoiler-free)
+            demo_bytes = (out_dir / "demo-save.json").read_bytes()
+            js_res = self._run_js_extract(
+                demo_bytes,
+                extract_options={"includeSpoilers": False, "savePath": "demo-save.json"},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["digest"]["club"]["name"], "Demo United FC")
+            self.assertFalse(js_res["digest"]["meta"]["spoilersIncluded"])
+            self.assertEqual(
+                [p["name"] for p in js_res["digest"]["freeAgentHighlights"]],
+                ["Scouted Free"],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,7 +2,7 @@
 #
 # Pre-push hook:
 # 1. Sync published GitHub releases into CHANGELOG.md (block if dirty)
-# 2. Block pushes if wlf.py or .agents/ changed without bumping VERSION
+# 2. Block pushes if wlf.py, .agents/, or web/ changed without bumping VERSION
 # 3. Block VERSION bumps without a matching local entry in CHANGELOG.md
 
 remote="$1"
@@ -42,12 +42,12 @@ while read local_ref local_oid remote_ref remote_oid; do
       ;;
   esac
 
-  code_changed=$(git diff --name-only "$range" -- 'wlf.py' '.agents/' 2>/dev/null)
+  code_changed=$(git diff --name-only "$range" -- 'wlf.py' '.agents/' 'web/' 2>/dev/null)
   version_changed=$(git diff --name-only "$range" -- 'VERSION' 2>/dev/null)
   changelog_changed=$(git diff --name-only "$range" -- 'CHANGELOG.md' 2>/dev/null)
 
   if [ -n "$code_changed" ] && [ -z "$version_changed" ]; then
-    echo "ERROR: Core files (wlf.py or .agents/) were modified without bumping VERSION."
+    echo "ERROR: Core files (wlf.py, .agents/, or web/) were modified without bumping VERSION."
     echo "Bump VERSION and add a CHANGELOG.md entry before pushing."
     echo ""
     echo "Changed files:"

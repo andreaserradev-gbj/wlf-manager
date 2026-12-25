@@ -17,13 +17,16 @@ python3 wlf.py --out local/digest.json --html
 
 # Fast terminal/Markdown pulse (no LLM needed)
 python3 wlf.py --summary
+
+# Build & preview the GitHub Pages drag-and-drop web app locally
+python3 scripts/build_pages.py --serve --port 8000
 ```
 
 ## Release Workflow
 
 `VERSION` and `CHANGELOG.md` are the source of truth for releases (mirrored from `dev-workflow`):
 
-1. Bump the semver in `VERSION` whenever `wlf.py` or `.agents/` changes.
+1. Bump the semver in `VERSION` whenever `wlf.py`, `.agents/`, or `web/` changes.
 2. Scaffold or write the matching `## vX.Y.Z - YYYY-MM-DD` entry under `<!-- LOCAL-RELEASES-START -->` in `CHANGELOG.md`:
    ```bash
    python3 scripts/scaffold_release_notes.py

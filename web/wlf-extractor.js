@@ -1,0 +1,1575 @@
+(function (globalScope) {
+  "use strict";
+
+  const FATIGUE_THRESHOLD = 82;
+  const WAGE_RATIO_WARN_PCT = 55;
+  const CASH_BUFFER_WEEKS = 8;
+  const POT_GAP_STAR_THRESHOLD = 8;
+  const MIN_FOCUS_SLOTS = 5;
+  const EXPIRING_WINDOW_DAYS = 365;
+
+  const SLOT_TO_ROLES = {
+    GK: new Set(["GK", "POR"]),
+    LB: new Set(["DL", "LB", "TS"]),
+    CB: new Set(["DC", "CB"]),
+    RB: new Set(["DR", "RB", "TD"]),
+    LWB: new Set(["DL", "WBL", "TS"]),
+    RWB: new Set(["DR", "WBR", "TD"]),
+    DM: new Set(["DM", "MED", "MDC"]),
+    CM: new Set(["MC", "CM", "CC"]),
+    LM: new Set(["ML", "LM", "CS"]),
+    RM: new Set(["MR", "RM", "CD"]),
+    CAM: new Set(["AMC", "CAM", "TRQ", "AM"]),
+    LW: new Set(["AML", "LW", "AS"]),
+    RW: new Set(["AMR", "RW", "AD"]),
+    ST: new Set(["ST", "CF", "FW", "ATT"]),
+  };
+
+  const GK_ROLES = SLOT_TO_ROLES.GK;
+  const DEF_ROLES = new Set([
+    ...SLOT_TO_ROLES.LB,
+    ...SLOT_TO_ROLES.CB,
+    ...SLOT_TO_ROLES.RB,
+    ...SLOT_TO_ROLES.LWB,
+    ...SLOT_TO_ROLES.RWB,
+    "DF",
+  ]);
+  const ATT_ROLES = new Set([
+    ...SLOT_TO_ROLES.ST,
+    ...SLOT_TO_ROLES.LW,
+    ...SLOT_TO_ROLES.RW,
+  ]);
+
+  const INDEXEDDB_MARKER = new Uint8Array([0x22, 0x04, 0x64, 0x61, 0x74, 0x61, 0x42]); // \x22\x04data\x42
+
+  function isPlainObject(val) {
+    return val !== null && typeof val === "object" && !Array.isArray(val);
+  }
+
+  function safeDict(obj, key) {
+    const val = isPlainObject(obj) ? obj[key] : null;
+    return isPlainObject(val) ? val : {};
+  }
+
+  function getOrNull(obj, key) {
+    if (isPlainObject(obj) && Object.prototype.hasOwnProperty.call(obj, key)) {
+      return obj[key] === undefined ? null : obj[key];
+    }
+    return null;
+  }
+
+  function isEmptyObj(obj) {
+    return !isPlainObject(obj) || Object.keys(obj).length === 0;
+  }
+
+  function isNumber(val) {
+    return typeof val === "number" && !Number.isNaN(val);
+  }
+
+  function pyRound(val, ndigits = 0) {
+    const num = Number(val);
+    const factor = ndigits ? Math.pow(10, ndigits) : 1;
+    const scaled = num * factor;
+    const floorVal = Math.floor(scaled);
+    const diff = scaled - floorVal;
+    let rounded;
+    if (Math.abs(diff - 0.5) < 1e-12) {
+      rounded = floorVal % 2 === 0 ? floorVal : floorVal + 1;
+    } else {
+      rounded = Math.round(scaled);
+    }
+    const res = ndigits ? rounded / factor : rounded;
+    return Object.is(res, -0) ? 0 : res;
+  }
+
+  function pyFloatStr(val) {
+    const num = Number(val);
+    return Number.isInteger(num) ? num.toFixed(1) : String(num);
+  }
+
+  function fmtComma(val) {
+    const num = Number(val);
+    const sign = num < 0 ? "-" : "";
+    const parts = Math.abs(num).toString().split(".");
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return sign + parts.join(".");
+  }
+
+  function cmpStr(a, b) {
+    const sa = String(a);
+    const sb = String(b);
+    return sa < sb ? -1 : (sa > sb ? 1 : 0);
+  }
+
+  function median(nums) {
+    if (!nums.length) return 0;
+    const sorted = nums.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  function basename(filePath) {
+    const raw = String(filePath || "");
+    const parts = raw.split(/[\\/]/);
+    return parts[parts.length - 1] || raw;
+  }
+
+  function findBytes(haystack, needle) {
+    const limit = haystack.length - needle.length;
+    for (let i = 0; i <= limit; i++) {
+      let match = true;
+      for (let j = 0; j < needle.length; j++) {
+        if (haystack[i + j] !== needle[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return i;
+    }
+    return -1;
+  }
+
+  async function decompressBytes(bytes, format) {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error(
+        "Your browser does not support DecompressionStream. Please use Chrome/Edge 103+, Firefox 113+, or Safari 16.4+."
+      );
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  function isPreExtractedDigest(obj) {
+    return (
+      isPlainObject(obj) &&
+      isPlainObject(obj.meta) &&
+      isPlainObject(obj.club) &&
+      Array.isArray(obj.squad) &&
+      !("career" in obj)
+    );
+  }
+
+  function formatUtcIso(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString().replace(/\.000Z$/, "+00:00").replace(/Z$/, "+00:00");
+  }
+
+  async function decodeSaveBuffer(arrayBuffer, options) {
+    const opts = options || {};
+    const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+    if (!bytes || bytes.byteLength === 0) {
+      throw new Error("The selected file is empty.");
+    }
+
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+
+    // 1. Check for live Electron IndexedDB raw-deflate blob marker (\x22\x04data\x42 + LEB128 varint)
+    const markerIdx = findBytes(bytes, INDEXEDDB_MARKER);
+    if (markerIdx !== -1) {
+      let pos = markerIdx + INDEXEDDB_MARKER.length;
+      let shift = 0;
+      let length = 0;
+      while (true) {
+        if (pos >= bytes.length) {
+          throw new Error("Corrupted IndexedDB save blob: truncated length header.");
+        }
+        const byte = bytes[pos++];
+        length |= (byte & 0x7f) << shift;
+        if (!(byte & 0x80)) break;
+        shift += 7;
+        if (shift > 35) {
+          throw new Error("Corrupted IndexedDB save blob: invalid length header.");
+        }
+      }
+      if (length <= 0 || pos + length > bytes.length) {
+        throw new Error("Corrupted IndexedDB save blob: compressed payload length out of bounds.");
+      }
+      let payload;
+      try {
+        const raw = await decompressBytes(bytes.subarray(pos, pos + length), "deflate-raw");
+        payload = JSON.parse(decoder.decode(raw));
+      } catch (err) {
+        throw new Error(`Could not decompress Electron IndexedDB save blob: ${err.message || err}`);
+      }
+      if (isPlainObject(payload) && "career" in payload && "format" in payload) {
+        return { root: payload, sourceKind: "gzip-json", isDigest: false };
+      }
+      if (!isPlainObject(payload) || !payload.userTeamId) {
+        throw new Error("Decompressed IndexedDB blob does not look like a World League Football career save.");
+      }
+      const savedAt =
+        opts.savedAt !== undefined
+          ? opts.savedAt
+          : opts.lastModified != null
+            ? formatUtcIso(opts.lastModified)
+            : formatUtcIso(Date.now());
+      return {
+        root: {
+          format: "wlf-indexeddb-live",
+          savedAt,
+          game: null,
+          schema: getOrNull(payload, "schemaVersion"),
+          career: payload,
+        },
+        sourceKind: "indexeddb-live",
+        isDigest: false,
+      };
+    }
+
+    // 2. Check for gzip header (0x1f 0x8b) — standard career.wlf cloud save or gzipped JSON
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      let parsed;
+      try {
+        const raw = await decompressBytes(bytes, "gzip");
+        parsed = JSON.parse(decoder.decode(raw));
+      } catch (err) {
+        throw new Error(`Could not decompress gzip .wlf save: ${err.message || err}`);
+      }
+      if (isPreExtractedDigest(parsed)) {
+        return {
+          digest: parsed,
+          sourceKind: (parsed.meta && parsed.meta.sourceKind) || "digest-json",
+          isDigest: true,
+        };
+      }
+      if (isPlainObject(parsed) && isPlainObject(parsed.career)) {
+        return { root: parsed, sourceKind: "cloud", isDigest: false };
+      }
+      throw new Error("Gzip file does not contain a recognized World League Football career save.");
+    }
+
+    // 3. Plain UTF-8 JSON (raw save or pre-extracted digest.json)
+    let parsed;
+    try {
+      parsed = JSON.parse(decoder.decode(bytes));
+    } catch (_) {
+      throw new Error(
+        "Unrecognized file format. Please drop a World League Football career.wlf file, an Electron IndexedDB save blob, a plain .json save, or a pre-extracted digest.json."
+      );
+    }
+
+    if (isPlainObject(parsed) && isPlainObject(parsed.career)) {
+      return { root: parsed, sourceKind: "json", isDigest: false };
+    }
+    if (isPreExtractedDigest(parsed)) {
+      return {
+        digest: parsed,
+        sourceKind: (parsed.meta && parsed.meta.sourceKind) || "digest-json",
+        isDigest: true,
+      };
+    }
+
+    throw new Error(
+      "JSON file is neither a World League Football career save (missing 'career') nor a WLF Manager digest.json."
+    );
+  }
+
+  function roleCode(player) {
+    return player.role || player.position || "?";
+  }
+
+  function roleGroup(role) {
+    const code = String(role || "").toUpperCase();
+    if (GK_ROLES.has(code)) return "GK";
+    if (DEF_ROLES.has(code)) return "DEF";
+    if (ATT_ROLES.has(code)) return "ATT";
+    return "MID";
+  }
+
+  function slugify(text) {
+    const slug = String(text || "item")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return slug || "item";
+  }
+
+  function parseIsoDateUtc(dateStr) {
+    if (typeof dateStr !== "string") return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.slice(0, 10));
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const ms = Date.UTC(y, mo - 1, d);
+    const check = new Date(ms);
+    if (
+      check.getUTCFullYear() !== y ||
+      check.getUTCMonth() !== mo - 1 ||
+      check.getUTCDate() !== d
+    ) {
+      return null;
+    }
+    return ms;
+  }
+
+  function formatIsoDateUtc(ms) {
+    const d = new Date(ms);
+    const y = String(d.getUTCFullYear()).padStart(4, "0");
+    const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(d.getUTCDate()).padStart(2, "0");
+    return `${y}-${mo}-${day}`;
+  }
+
+  function recentDateCutoff(calendarDate, days = 90) {
+    const ms = parseIsoDateUtc(calendarDate);
+    if (ms === null) return "";
+    return formatIsoDateUtc(ms - days * 86400000);
+  }
+
+  function isExpiringContract(contractEnd, calendarDate, seasonYear) {
+    if (!contractEnd) return false;
+    const endMs = parseIsoDateUtc(contractEnd);
+    const calMs = parseIsoDateUtc(calendarDate);
+    if (endMs !== null && calMs !== null) {
+      return endMs <= calMs + EXPIRING_WINDOW_DAYS * 86400000;
+    }
+    const str = String(contractEnd);
+    return str.startsWith(String(seasonYear)) || str.startsWith(String(seasonYear + 1));
+  }
+
+  function isUnhappyOrListed(player) {
+    return Boolean(player.unsettled || player.transferRequest || player.isTransferListed);
+  }
+
+  function playerBrief(player, extra) {
+    return Object.assign(
+      {
+        name: player.name,
+        role: player.role,
+        roleGroup: player.roleGroup,
+        age: player.age,
+        rating: player.rating,
+        potential: player.potential,
+        wageYearly: player.wageYearly,
+        value: player.value,
+      },
+      extra || {}
+    );
+  }
+
+  function playerStatsRow(player, includeSpoilers = false) {
+    const apps = player.matchesPlayed || 0;
+    const recent = Array.isArray(player.recentRatings) ? player.recentRatings : [];
+    const avgRating = recent.length
+      ? pyRound(recent.reduce((a, b) => a + b, 0) / recent.length, 2)
+      : null;
+    const lastSeason = player.lastSeason;
+    const role = roleCode(player);
+    const row = {
+      id: getOrNull(player, "id"),
+      number: getOrNull(player, "number"),
+      name: getOrNull(player, "name"),
+      age: getOrNull(player, "age"),
+      nationality: getOrNull(player, "nationality"),
+      position: getOrNull(player, "position"),
+      side: getOrNull(player, "side"),
+      role,
+      roleGroup: roleGroup(role),
+      altRoles: Array.isArray(player.altRoles) ? player.altRoles : [],
+      foot: getOrNull(player, "foot"),
+      weakFoot: getOrNull(player, "weakFoot"),
+      wageYearly: pyRound((player.wage || 0) * 52),
+      wageWeekly: player.wage || 0,
+      value: player.value || 0,
+      contractEnd: getOrNull(player, "contractEnd"),
+      contractYears: getOrNull(player, "contractYears"),
+      morale: pyRound(player.morale || 0),
+      energy: player.energy != null ? pyRound(player.energy) : null,
+      injuredWeeks: player.injuredWeeks || 0,
+      unsettled: Boolean(player.unsettled),
+      unsettledReason: getOrNull(player, "unsettledReason"),
+      transferRequest: Boolean(player.transferRequest),
+      isTransferListed: Boolean(player.isTransferListed),
+      isLoanListed: Boolean(player.isLoanListed),
+      isLoan: Boolean(player.isLoan),
+      isUnhappyOrListed: isUnhappyOrListed(player),
+      homegrown: Boolean(safeDict(player, "hg").club),
+      individualGoal: getOrNull(player, "goal"),
+      rating: getOrNull(player, "rating"),
+      potential: getOrNull(player, "potential"),
+      currentSeason: {
+        apps,
+        mins: player.seasonMinutes || 0,
+        goals: player.goals || 0,
+        assists: player.assists || 0,
+        yc: player.yellowCards || 0,
+        rc: player.redCards || 0,
+        recentAvg: avgRating,
+      },
+      lastSeason: isPlainObject(lastSeason) ? lastSeason : null,
+    };
+    if (player.potentialBand && !includeSpoilers) {
+      row.potentialBand = player.potentialBand;
+    }
+    return row;
+  }
+
+  function fallbackYouthName(entry, poolLabel) {
+    const rawId = String(entry.id || "");
+    const colonIdx = rawId.lastIndexOf(":");
+    const suffix = colonIdx !== -1 ? rawId.slice(colonIdx + 1) : rawId;
+    const born = entry.born;
+    const tag = suffix ? `#${suffix}` : "Prospect";
+    if (typeof born === "number" && Number.isInteger(born)) {
+      return `${poolLabel} ${tag} (b.${born})`;
+    }
+    return `${poolLabel} ${tag}`;
+  }
+
+  function summarizeYouthList(
+    entries,
+    includeSpoilers,
+    seasonYear = null,
+    poolLabel = "Youth",
+    maskWithoutBand = false
+  ) {
+    const out = [];
+    for (const entry of entries || []) {
+      const born = getOrNull(entry, "born");
+      let age = getOrNull(entry, "age");
+      if (
+        age == null &&
+        typeof born === "number" &&
+        Number.isInteger(born) &&
+        typeof seasonYear === "number" &&
+        Number.isInteger(seasonYear)
+      ) {
+        age = Math.max(0, seasonYear - born);
+      }
+      const name = entry.name || fallbackYouthName(entry, poolLabel);
+      const role = entry.role || entry.position || "?";
+
+      let potential;
+      if (includeSpoilers) {
+        potential = getOrNull(entry, "potential");
+      } else if (
+        Object.prototype.hasOwnProperty.call(entry, "potentialBand") &&
+        entry.potentialBand != null
+      ) {
+        potential = entry.potentialBand;
+      } else if (maskWithoutBand) {
+        potential = null;
+      } else {
+        potential = getOrNull(entry, "potential");
+      }
+
+      const avail = safeDict(entry, "availability");
+      const item = {
+        id: getOrNull(entry, "id"),
+        name,
+        born,
+        age,
+        position: getOrNull(entry, "position"),
+        role,
+        roleGroup: roleGroup(role),
+        foot: getOrNull(entry, "foot"),
+        heightCm: getOrNull(entry, "heightCm"),
+        rating: getOrNull(entry, "rating"),
+        potential,
+        recentMinutes: avail.recentMinutes !== undefined ? avail.recentMinutes : 0,
+      };
+      if (Object.prototype.hasOwnProperty.call(entry, "devProgress")) {
+        item.devProgress = getOrNull(entry, "devProgress");
+      }
+      out.push(item);
+    }
+
+    out.sort((a, b) => {
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      const pa = -(isNumber(a.potential) ? a.potential : 0);
+      const pb = -(isNumber(b.potential) ? b.potential : 0);
+      return pa - pb;
+    });
+    return out;
+  }
+
+  function parseFixtureScoreXg(fx) {
+    const homeScore = fx.homeScore || 0;
+    const awayScore = fx.awayScore || 0;
+    const xgPair = fx.xg;
+    if (
+      Array.isArray(xgPair) &&
+      xgPair.length >= 2 &&
+      xgPair[0] != null &&
+      xgPair[1] != null
+    ) {
+      return [
+        homeScore,
+        awayScore,
+        pyRound(xgPair[0] / 100.0, 2),
+        pyRound(xgPair[1] / 100.0, 2),
+      ];
+    }
+    return [homeScore, awayScore, null, null];
+  }
+
+  function buildStandingsAndFixtures(career, userTeamId, userLeagueId, teamsById, playersMap) {
+    const calendarDate = career.calendarDate || "";
+    const allPlayerNames = {};
+    for (const plist of Object.values(playersMap || {})) {
+      if (!Array.isArray(plist)) continue;
+      for (const p of plist) {
+        if (isPlainObject(p) && Object.prototype.hasOwnProperty.call(p, "id")) {
+          allPlayerNames[p.id] = p.name !== undefined ? p.name : p.id;
+        }
+      }
+    }
+
+    const standingsAcc = {};
+    const recentResults = [];
+    const upcoming = [];
+
+    for (const fx of career.fixtures || []) {
+      const homeId = fx.homeTeamId || fx.homeId;
+      const awayId = fx.awayTeamId || fx.awayId;
+      const isPlayed = fx.played === true;
+      const [homeScore, awayScore, homeXg, awayXg] = parseFixtureScoreXg(fx);
+
+      if (isPlayed && getOrNull(fx, "leagueId") === userLeagueId && homeId && awayId) {
+        const sides = [
+          [homeId, homeScore, awayScore, homeXg, awayXg],
+          [awayId, awayScore, homeScore, awayXg, homeXg],
+        ];
+        for (const [sideId, gf, ga, xgf, xga] of sides) {
+          if (!standingsAcc[sideId]) {
+            const teamObj = teamsById[sideId] || {};
+            standingsAcc[sideId] = {
+              teamId: sideId,
+              team: teamObj.name !== undefined ? teamObj.name : sideId,
+              P: 0,
+              W: 0,
+              D: 0,
+              L: 0,
+              GF: 0,
+              GA: 0,
+              PTS: 0,
+              xGF: 0.0,
+              xGA: 0.0,
+            };
+          }
+          const row = standingsAcc[sideId];
+          row.P += 1;
+          row.GF += gf;
+          row.GA += ga;
+          if (xgf != null) row.xGF = pyRound(row.xGF + xgf, 2);
+          if (xga != null) row.xGA = pyRound(row.xGA + xga, 2);
+          if (gf > ga) {
+            row.W += 1;
+            row.PTS += 3;
+          } else if (gf === ga) {
+            row.D += 1;
+            row.PTS += 1;
+          } else {
+            row.L += 1;
+          }
+        }
+      }
+
+      if (homeId === userTeamId || awayId === userTeamId) {
+        const isHome = homeId === userTeamId;
+        const oppId = isHome ? awayId : homeId;
+        const oppObj = teamsById[oppId] || {};
+        const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
+        if (isPlayed) {
+          const gf = isHome ? homeScore : awayScore;
+          const ga = isHome ? awayScore : homeScore;
+          const xgFor = isHome ? homeXg : awayXg;
+          const xgAg = isHome ? awayXg : homeXg;
+          const result = gf > ga ? "W" : (gf === ga ? "D" : "L");
+          const momId = getOrNull(fx, "manOfMatch");
+          recentResults.push({
+            date: getOrNull(fx, "date"),
+            matchday: getOrNull(fx, "matchday"),
+            leagueId: getOrNull(fx, "leagueId"),
+            home: isHome,
+            opponent: oppName,
+            score: `${gf}-${ga}`,
+            result,
+            xG: xgFor != null && xgAg != null ? `${pyFloatStr(xgFor)}-${pyFloatStr(xgAg)}` : null,
+            attendance: getOrNull(fx, "attendance"),
+            gate: getOrNull(fx, "gate"),
+            manOfMatch:
+              momId != null && Object.prototype.hasOwnProperty.call(allPlayerNames, momId)
+                ? allPlayerNames[momId]
+                : momId,
+          });
+        } else if ((fx.date || "") >= calendarDate) {
+          upcoming.push({
+            date: getOrNull(fx, "date"),
+            matchday: getOrNull(fx, "matchday"),
+            round: getOrNull(fx, "round"),
+            home: isHome,
+            opponent: oppName,
+            leagueId: getOrNull(fx, "leagueId"),
+          });
+        }
+      }
+    }
+
+    upcoming.sort((a, b) => cmpStr(a.date || "", b.date || ""));
+    recentResults.sort((a, b) => cmpStr(b.date || "", a.date || ""));
+
+    const standingsRows = Object.values(standingsAcc);
+    standingsRows.sort((a, b) => {
+      if (a.PTS !== b.PTS) return b.PTS - a.PTS;
+      const gdA = a.GF - a.GA;
+      const gdB = b.GF - b.GA;
+      if (gdA !== gdB) return gdB - gdA;
+      if (a.GF !== b.GF) return b.GF - a.GF;
+      return cmpStr(a.team, b.team);
+    });
+
+    let userStanding = null;
+    for (let i = 0; i < standingsRows.length; i++) {
+      const row = standingsRows[i];
+      row.rank = i + 1;
+      row.GD = row.GF - row.GA;
+      if (row.teamId === userTeamId) {
+        userStanding = row;
+      }
+    }
+
+    const playedMatchesCount = standingsRows.length
+      ? Math.max(...standingsRows.map((s) => s.P))
+      : 0;
+
+    return [
+      {
+        userRow: userStanding,
+        tableTop: standingsRows.slice(0, 8),
+        tableBottom: standingsRows.length > 8 ? standingsRows.slice(-3) : [],
+        playedMatchesCount,
+      },
+      recentResults.slice(0, 10),
+      upcoming.slice(0, 6),
+    ];
+  }
+
+  function analyzeTactics(career, team, squadRaw) {
+    const tactics = safeDict(career, "tactics");
+    const pidToPlayer = {};
+    const pidToName = {};
+    for (const p of squadRaw) {
+      pidToPlayer[p.id] = p;
+      pidToName[p.id] = p.name;
+    }
+    const slots = Array.isArray(tactics.slots) ? tactics.slots : [];
+    const slotRoles = Array.isArray(tactics.slotRoles) ? tactics.slotRoles : [];
+
+    const lineupSummary = [];
+    const tacticalFlags = [];
+    const structuredActions = [];
+
+    const lineup = Array.isArray(tactics.lineup) ? tactics.lineup : [];
+    for (let i = 0; i < lineup.length; i++) {
+      const pid = lineup[i];
+      const slotObj = i < slots.length && isPlainObject(slots[i]) ? slots[i] : {};
+      const slotPos = getOrNull(slotObj, "role");
+      const slotInst = i < slotRoles.length ? (slotRoles[i] === undefined ? null : slotRoles[i]) : null;
+      const player = pidToPlayer[pid];
+      const rowInfo = {
+        slot: slotPos,
+        slotInstruction: slotInst,
+        slotX: getOrNull(slotObj, "x"),
+        slotY: getOrNull(slotObj, "y"),
+        playerId: pid,
+        playerName: player ? getOrNull(player, "name") : pid,
+      };
+      if (player) {
+        const naturalRoles = new Set([getOrNull(player, "role"), ...(player.altRoles || [])]);
+        const accepted = SLOT_TO_ROLES[slotPos || ""] || new Set();
+        let isNatural = true;
+        if (accepted.size > 0) {
+          isNatural = false;
+          for (const r of naturalRoles) {
+            if (accepted.has(r)) {
+              isNatural = true;
+              break;
+            }
+          }
+        }
+        const rawEnergy = getOrNull(player, "energy");
+        const energyVal = rawEnergy != null ? pyRound(rawEnergy) : null;
+        const isFatigued = energyVal != null && energyVal < FATIGUE_THRESHOLD;
+        Object.assign(rowInfo, {
+          naturalRole: getOrNull(player, "role"),
+          altRoles: Array.isArray(player.altRoles) ? player.altRoles : [],
+          foot: getOrNull(player, "foot"),
+          weakFoot: getOrNull(player, "weakFoot"),
+          rating: getOrNull(player, "rating"),
+          potential: getOrNull(player, "potential"),
+          energy: energyVal,
+          isNaturalFit: isNatural,
+          isFatigued,
+        });
+
+        if (!isNatural) {
+          const msg = `OOP: ${player.name} (${getOrNull(player, "role")}) in ${slotPos} slot`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:oop:${slugify(player.name)}:${slugify(slotPos || "")}`,
+            tag: "Tactics",
+            severity: "warn",
+            title: msg,
+            desc: "Review Tactics -> Starting XI and swap for a natural fit or change formation.",
+          });
+        }
+        if (isFatigued) {
+          const msg = `Fatigue: ${player.name} at ${energyVal}% energy`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:fatigue:${slugify(player.name)}`,
+            tag: "Tactics",
+            severity: "alert",
+            title: msg,
+            desc: "Rotate this starter or schedule a recovery session before the next fixture.",
+          });
+        }
+        if (slotInst && (slotPos === "LW" || slotPos === "RW")) {
+          const foot = getOrNull(player, "foot");
+          const weakFoot = player.weakFoot || 0;
+          if (String(slotInst).includes("insideForward") && weakFoot < 4) {
+            if ((slotPos === "LW" && foot === "L") || (slotPos === "RW" && foot === "R")) {
+              const msg = `Footedness: ${player.name} (${foot}-ft) as insideForward on ${slotPos} — consider winger/touchline`;
+              tacticalFlags.push(msg);
+              structuredActions.push({
+                id: `tac:foot:${slugify(player.name)}:${slotPos.toLowerCase()}`,
+                tag: "Tactics",
+                severity: "warn",
+                title: msg,
+                desc: "Match wide player role instruction to their stronger foot.",
+              });
+            }
+          }
+          if (String(slotInst).includes("touchline") && weakFoot < 4) {
+            if ((slotPos === "LW" && foot === "R") || (slotPos === "RW" && foot === "L")) {
+              const msg = `Footedness: ${player.name} (${foot}-ft) as touchline winger on ${slotPos} — consider insideForward`;
+              tacticalFlags.push(msg);
+              structuredActions.push({
+                id: `tac:foot:${slugify(player.name)}:${slotPos.toLowerCase()}`,
+                tag: "Tactics",
+                severity: "warn",
+                title: msg,
+                desc: "Match wide player role instruction to their stronger foot.",
+              });
+            }
+          }
+        }
+      }
+      lineupSummary.push(rowInfo);
+    }
+
+    const captainId = getOrNull(tactics, "captainId");
+    const tacticsDigest = {
+      formation: getOrNull(tactics, "formation"),
+      mentality: getOrNull(tactics, "mentality"),
+      aggression: getOrNull(tactics, "aggression"),
+      attackPlan: getOrNull(tactics, "attackPlan"),
+      buildUp: getOrNull(tactics, "buildUp"),
+      tempo: getOrNull(tactics, "tempo"),
+      line: getOrNull(tactics, "line"),
+      pressing: getOrNull(tactics, "pressing"),
+      captain:
+        captainId != null && Object.prototype.hasOwnProperty.call(pidToName, captainId)
+          ? pidToName[captainId]
+          : captainId,
+      familiarity: getOrNull(team, "familiarity"),
+      styleFit: getOrNull(team, "styleFit"),
+      lineup: lineupSummary,
+      tacticalFlags,
+      bench: (Array.isArray(tactics.bench) ? tactics.bench : []).map((pid) =>
+        Object.prototype.hasOwnProperty.call(pidToName, pid) ? pidToName[pid] : pid
+      ),
+      plansCount: (Array.isArray(tactics.plans) ? tactics.plans : []).length,
+    };
+    return [tacticsDigest, structuredActions];
+  }
+
+  function analyzeGrowth(career, squadRaw) {
+    const growthRows = [];
+    const devFlags = [];
+    const structuredActions = [];
+    const currentRound = career.currentRound !== undefined ? career.currentRound : 1;
+
+    for (const player of squadRaw) {
+      const rating = player.rating || 0;
+      const potential = player.potential || 0;
+      const seasonStartRating = player.seasonStartRating || rating;
+      const history = Array.isArray(player.ratingHistory) ? player.ratingHistory : [];
+      const histDelta =
+        history.length && isPlainObject(history[0]) && Object.prototype.hasOwnProperty.call(history[0], "r")
+          ? rating - history[0].r
+          : null;
+      const goal = getOrNull(player, "goal");
+      const minutes = player.seasonMinutes || 0;
+      const potGap = potential - rating;
+      const benchStreak = player.consecutiveBenchMatches || 0;
+      const rawEnergy = getOrNull(player, "energy");
+
+      growthRows.push({
+        name: getOrNull(player, "name"),
+        age: getOrNull(player, "age"),
+        role: roleCode(player),
+        roleGroup: roleGroup(roleCode(player)),
+        rating,
+        potential,
+        potGap,
+        isHighUpside: potGap >= POT_GAP_STAR_THRESHOLD,
+        seasonDelta: rating - seasonStartRating,
+        careerHistoryDelta: histDelta,
+        seasonMinutes: minutes,
+        apps: player.matchesPlayed || 0,
+        formScore: getOrNull(player, "formScore"),
+        energy: rawEnergy != null ? pyRound(rawEnergy) : null,
+        morale: pyRound(player.morale || 0),
+        benchStreak,
+        goal,
+        trained: getOrNull(player, "trained"),
+      });
+
+      const goalTruthy = goal && (!isPlainObject(goal) || Object.keys(goal).length > 0);
+      if (goalTruthy && potGap <= 1) {
+        const group = isPlainObject(goal) ? getOrNull(goal, "group") : null;
+        const progress = isPlainObject(goal) ? getOrNull(goal, "progress") : null;
+        const msg = `Capped Focus: ${player.name} (${rating}/${potential}) holds ${group === null ? "None" : group} slot (${progress === null ? "None" : progress}%)`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: `dev:capped:${slugify(player.name)}`,
+          tag: "Growth",
+          severity: "warn",
+          title: msg,
+          desc: "Reassign this individual focus slot to a younger player with high potential gap.",
+        });
+      }
+
+      if (
+        (player.age || 99) <= 22 &&
+        potGap >= POT_GAP_STAR_THRESHOLD &&
+        currentRound >= 4 &&
+        minutes < 180
+      ) {
+        const msg = `Starved Prospect: ${player.name} (${getOrNull(player, "age")}yo, ${rating}/${potential}) only ${minutes} mins — play, send to reserves, or loan`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: `dev:starved:${slugify(player.name)}`,
+          tag: "Growth",
+          severity: "warn",
+          title: msg,
+          desc: "Give minutes in favourable fixtures, move to reserves, or loan out.",
+        });
+      }
+
+      if (benchStreak >= 4) {
+        const msg = `Bench Streak: ${player.name} benched ${benchStreak} matches straight (morale ${pyRound(player.morale || 0)})`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: `dev:bench:${slugify(player.name)}`,
+          tag: "Growth",
+          severity: "warn",
+          title: msg,
+          desc: "Rotate in or manage playing-time expectations before morale drops.",
+        });
+      }
+    }
+
+    const activeFocusCount = growthRows.filter(
+      (row) => row.goal && (!isPlainObject(row.goal) || Object.keys(row.goal).length > 0)
+    ).length;
+
+    if (activeFocusCount < MIN_FOCUS_SLOTS && squadRaw.length >= MIN_FOCUS_SLOTS) {
+      const msg = `Open Focus Slots: ${activeFocusCount}/${MIN_FOCUS_SLOTS} active — assign high-potential youngsters`;
+      devFlags.push(msg);
+      structuredActions.push({
+        id: "dev:open-focus-slots",
+        tag: "Growth",
+        severity: "info",
+        title: msg,
+        desc: "Open Training -> Individual Focus and fill empty development slots.",
+      });
+    }
+
+    growthRows.sort((a, b) => {
+      if (a.potGap !== b.potGap) return b.potGap - a.potGap;
+      return b.rating - a.rating;
+    });
+
+    return [
+      {
+        flags: devFlags,
+        activeFocusCount,
+        players: growthRows,
+      },
+      structuredActions,
+    ];
+  }
+
+  function analyzeEconomy(career, team, totalWagesYearly, inboxCutoff) {
+    const seasons = safeDict(team, "growth").seasons || [];
+    const playedSeasons = seasons.filter(
+      (s) => isPlainObject(s) && (s.homeMatches || 0) > 0
+    );
+    const lastSeasonGrowth = playedSeasons.length ? playedSeasons[playedSeasons.length - 1] : {};
+    const homeMatches = lastSeasonGrowth.homeMatches || 0;
+    const avgFillPct = homeMatches
+      ? pyRound(((lastSeasonGrowth.fillTotal || 0) / homeMatches) * 100, 1)
+      : null;
+
+    const seasonTickets = safeDict(team, "seasonTickets");
+    const annualRevEst = pyRound(
+      (team.commercialWeekly || 0) * 52 +
+        (team.broadcastWeekly || 0) * 52 +
+        (team.broadcastVariableYearly || 0) +
+        (seasonTickets.holders || 0) * (seasonTickets.price || 0)
+    );
+    const wageToRevPct = annualRevEst
+      ? pyRound((totalWagesYearly / annualRevEst) * 100, 1)
+      : null;
+    const payables = Array.isArray(team.payables) ? team.payables : [];
+    const owedTotal = payables.reduce((sum, p) => sum + ((p && p.remaining) || 0), 0);
+
+    const cash = pyRound(team.budget || 0);
+    const cashBufferTarget = pyRound((totalWagesYearly / 52) * CASH_BUFFER_WEEKS);
+    const lowCashBuffer = cash < cashBufferTarget;
+    const highWageRatio = wageToRevPct != null && wageToRevPct > WAGE_RATIO_WARN_PCT;
+
+    const economyFlags = [];
+    const structuredActions = [];
+
+    if (highWageRatio) {
+      const msg = `High Wage Ratio: ${pyFloatStr(wageToRevPct)}% of est. revenue — trim wages or raise commercial/gate income`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:high-wage-ratio",
+        tag: "Economy",
+        severity: "alert",
+        title: msg,
+        desc: "Offload high-wage surplus players or grow commercial/gate revenue.",
+      });
+    }
+    if (lowCashBuffer) {
+      const msg = `Low Cash Reserve: ${fmtComma(cash)} € < ${CASH_BUFFER_WEEKS}-week wage buffer (${fmtComma(cashBufferTarget)} €)`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:low-cash-reserve",
+        tag: "Economy",
+        severity: "alert",
+        title: msg,
+        desc: "Avoid upfront transfer fees until cash exceeds 8 weeks of payroll.",
+      });
+    }
+    if (owedTotal > 0) {
+      const nextVals = payables.map((p) => (p ? p.next : null)).filter(Boolean);
+      const nextDue = nextVals.length
+        ? nextVals.reduce((best, cur) => (cmpStr(cur, best) < 0 ? cur : best))
+        : null;
+      const msg = `Transfer Instalments Owed: ${fmtComma(pyRound(owedTotal))} € remaining (next due ${nextDue === null ? "None" : nextDue})`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:transfer-instalments",
+        tag: "Economy",
+        severity: "warn",
+        title: msg,
+        desc: "Keep cash reserved for upcoming scheduled transfer instalments.",
+      });
+    }
+    if (avgFillPct != null && avgFillPct >= 82) {
+      const homeBest = getOrNull(lastSeasonGrowth, "homeBest");
+      const cap = getOrNull(team, "stadiumCapacity");
+      const tp = getOrNull(team, "ticketPrice");
+      const msg = `High Stadium Fill (${pyFloatStr(avgFillPct)}% avg, peak ${homeBest === null ? "None" : homeBest}/${cap === null ? "None" : cap}): test raising ticket price (${tp === null ? "None" : tp} €)`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:ticket-price-high-fill",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Test a small ticket price increase in Stadium -> Pricing.",
+      });
+    }
+    if (avgFillPct != null && avgFillPct < 55) {
+      const tp = getOrNull(team, "ticketPrice");
+      const msg = `Low Stadium Fill (${pyFloatStr(avgFillPct)}% avg): test lowering ticket price (${tp === null ? "None" : tp} €) for crowd & gate balance`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:ticket-price-low-fill",
+        tag: "Economy",
+        severity: "warn",
+        title: msg,
+        desc: "Test lowering ticket price in Stadium -> Pricing to boost attendance.",
+      });
+    }
+    if (isEmptyObj(team.stadiumSponsors)) {
+      const msg = "Empty Stadium Sponsor Slot: check Stadium / Sponsors tab for naming or stand revenue";
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:empty-stadium-sponsor",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Open Sponsors -> Stadium to sign available naming/stand deals.",
+      });
+    }
+    if (team.autoSponsors) {
+      const msg = "Auto-Sponsors Active: watch out for long multi-year board deals (e.g. 5-10 yrs) before promotion";
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:auto-sponsors",
+        tag: "Economy",
+        severity: "warn",
+        title: msg,
+        desc: "Disable auto-sponsors if you expect promotion or rapid reputation growth.",
+      });
+    }
+    for (const message of career.inboxMessages || []) {
+      if (
+        message &&
+        message.kind === "BOARD_SPONSORS" &&
+        (!inboxCutoff || (message.date || "") >= inboxCutoff)
+      ) {
+        for (const line of message.lines || []) {
+          const params = safeDict(line, "params");
+          const years = params.years || 0;
+          if (years >= 5) {
+            const fee = params.fee;
+            const feeTxt = isNumber(fee) ? `${fmtComma(fee)} €/yr` : "unknown fee";
+            const sponsorName = params.sponsor || "Sponsor";
+            const msg = `Long Sponsor Offer: ${sponsorName} (${years} yrs, ${feeTxt}) — avoid locking long term`;
+            economyFlags.push(msg);
+            structuredActions.push({
+              id: `econ:long-sponsor:${slugify(String(sponsorName))}`,
+              tag: "Economy",
+              severity: "warn",
+              title: msg,
+              desc: "Prefer shorter 1-3 year deals before moving up a division.",
+            });
+          }
+        }
+      }
+    }
+    if ((team.bankLoan || 0) > 0) {
+      const msg = `Bank Debt: ${fmtComma(pyRound(team.bankLoan || 0))} € (paying ${fmtComma(team.loanWeeklyPayment || 0)} €/wk)`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:bank-debt",
+        tag: "Economy",
+        severity: "warn",
+        title: msg,
+        desc: "Track weekly repayments and consider early payoff once cash reserve is safe.",
+      });
+    }
+
+    const finances = {
+      cash,
+      transferBudget: getOrNull(team, "transferBudget"),
+      planCredit: getOrNull(team, "planCredit"),
+      bankLoan: pyRound(team.bankLoan || 0),
+      loanWeeklyPayment: team.loanWeeklyPayment || 0,
+      wageBillYearly: totalWagesYearly,
+      estAnnualRevenue: annualRevEst,
+      wageToRevenuePct: wageToRevPct,
+      lowCashBuffer,
+      highWageRatio,
+      payables,
+      owedTotal: pyRound(owedTotal),
+      commercialWeekly: team.commercialWeekly || 0,
+      broadcastWeekly: team.broadcastWeekly || 0,
+      broadcastVariableYearly: team.broadcastVariableYearly || 0,
+      operatingWeekly: team.operatingWeekly || 0,
+      budgetSplit: getOrNull(team, "budgetSplit"),
+      ticketPrice: getOrNull(team, "ticketPrice"),
+      seasonTicketPrice: getOrNull(team, "seasonTicketPrice"),
+      seasonTickets: isEmptyObj(seasonTickets) ? null : seasonTickets,
+      lastSeasonAttendance: {
+        season: getOrNull(lastSeasonGrowth, "season"),
+        homeMatches,
+        avgFillPct,
+        homeBest: getOrNull(lastSeasonGrowth, "homeBest"),
+        sellouts: getOrNull(lastSeasonGrowth, "sellouts"),
+        capacity: getOrNull(team, "stadiumCapacity"),
+      },
+      stadiumName: getOrNull(team, "stadiumName"),
+      stadiumCapacity: getOrNull(team, "stadiumCapacity"),
+      activeSponsor: getOrNull(team, "activeSponsor"),
+      extraSponsors: getOrNull(team, "extraSponsors"),
+      stadiumSponsors: getOrNull(team, "stadiumSponsors"),
+      kitMaker: getOrNull(team, "kitMaker"),
+      autoSponsors: getOrNull(team, "autoSponsors"),
+      facilities: getOrNull(team, "facilities"),
+      lastFinancialSummary: getOrNull(career, "lastFinancialSummary"),
+      economyFlags,
+    };
+    return [finances, structuredActions];
+  }
+
+  function analyzeMarket(squad, lineupSummary) {
+    const posBuckets = {};
+    for (const player of squad) {
+      const rk = player.role;
+      if (!posBuckets[rk]) posBuckets[rk] = [];
+      posBuckets[rk].push(player);
+    }
+
+    const roleDepth = [];
+    for (const roleKey of Object.keys(posBuckets).sort(cmpStr)) {
+      const plistSorted = posBuckets[roleKey]
+        .slice()
+        .sort((a, b) => -(a.rating || 0) - -(b.rating || 0));
+      roleDepth.push({
+        role: roleKey,
+        roleGroup: roleGroup(roleKey),
+        count: plistSorted.length,
+        best: getOrNull(plistSorted[0], "rating"),
+        bestName: getOrNull(plistSorted[0], "name"),
+        second: plistSorted.length > 1 ? getOrNull(plistSorted[1], "rating") : null,
+      });
+    }
+
+    const starterOvrs = lineupSummary
+      .map((x) => x.rating)
+      .filter((r) => isNumber(r));
+    const xiAvg = starterOvrs.length
+      ? pyRound(starterOvrs.reduce((a, b) => a + b, 0) / starterOvrs.length, 1)
+      : 0.0;
+
+    const starterRoles = new Set(lineupSummary.map((x) => x.naturalRole));
+    const marketNeeds = [];
+    const structuredActions = [];
+
+    for (const depth of roleDepth) {
+      if (isNumber(depth.best) && depth.best <= xiAvg - 5 && starterRoles.has(depth.role)) {
+        const msg = `Upgrade ${depth.role}: best is ${depth.bestName} (${depth.best} vs XI avg ${pyFloatStr(xiAvg)})`;
+        marketNeeds.push(msg);
+        structuredActions.push({
+          id: `mkt:upgrade:${slugify(depth.role)}`,
+          tag: "Market",
+          severity: "info",
+          title: msg,
+          desc: "Assign scouts or review free agents to raise starter quality here.",
+        });
+      }
+    }
+
+    const uniqueSlots = Array.from(
+      new Set(lineupSummary.map((x) => x.slot).filter(Boolean))
+    ).sort(cmpStr);
+    for (const slot of uniqueSlots) {
+      const accepted = SLOT_TO_ROLES[slot] || new Set();
+      let natCount = 0;
+      for (const p of squad) {
+        const roles = [p.role, ...(p.altRoles || [])];
+        if (roles.some((r) => accepted.has(r))) natCount += 1;
+      }
+      if (natCount < 2) {
+        const msg = `Thin Depth at ${slot}: only ${natCount} natural player(s) in first team`;
+        marketNeeds.push(msg);
+        structuredActions.push({
+          id: `mkt:depth:${slugify(slot)}`,
+          tag: "Market",
+          severity: "warn",
+          title: msg,
+          desc: "Promote a reserve prospect or sign cover for this formation slot.",
+        });
+      }
+    }
+
+    const nonZeroWages = squad
+      .map((p) => p.wageYearly)
+      .filter((w) => (w || 0) > 0);
+    const surplusWageFloor = nonZeroWages.length ? median(nonZeroWages) * 0.5 : 0;
+
+    const sellCandidates = [];
+    for (const player of squad) {
+      if (player.isUnhappyOrListed) {
+        sellCandidates.push(playerBrief(player, { reason: "unhappy/transfer-listed" }));
+      } else if (
+        (player.age || 0) >= 26 &&
+        isNumber(player.rating) &&
+        player.rating <= xiAvg - 7 &&
+        (player.wageYearly || 0) >= surplusWageFloor
+      ) {
+        sellCandidates.push(playerBrief(player, { reason: "surplus/high-wage depth" }));
+      }
+    }
+
+    const goalkeepers = squad
+      .filter((p) => GK_ROLES.has(String(p.role || "").toUpperCase()))
+      .slice()
+      .sort((a, b) => -(a.rating || 0) - -(b.rating || 0));
+    if (goalkeepers.length >= 3) {
+      const existingNames = new Set(sellCandidates.map((sc) => sc.name));
+      for (const extraGk of goalkeepers.slice(2)) {
+        if (!existingNames.has(extraGk.name)) {
+          sellCandidates.push(
+            playerBrief(extraGk, { reason: "surplus GK (3+ in first team)" })
+          );
+        }
+      }
+    }
+
+    return [
+      {
+        xiAvgRating: xiAvg,
+        roleDepth,
+        marketNeeds,
+        sellCandidates,
+      },
+      structuredActions,
+    ];
+  }
+
+  function extractDigestFromRoot(root, options) {
+    const opts = options || {};
+    const includeSpoilers = Boolean(opts.includeSpoilers);
+    const maxFreeAgents = opts.maxFreeAgents != null ? opts.maxFreeAgents : 25;
+    const redact = Boolean(opts.redact);
+    const rawSavePath = opts.savePath != null ? String(opts.savePath) : "career.wlf";
+    const sourceKind = opts.sourceKind != null ? String(opts.sourceKind) : "browser-file";
+
+    if (!isPlainObject(root) || !isPlainObject(root.career)) {
+      throw new Error("Invalid save structure: missing 'career' object.");
+    }
+    const career = root.career;
+    const userTeamId = career.userTeamId;
+    const teamsById = {};
+    for (const t of career.teams || []) {
+      if (isPlainObject(t) && t.id != null) {
+        teamsById[t.id] = t;
+      }
+    }
+    const team = teamsById[userTeamId];
+    if (!team) {
+      throw new Error("Invalid save structure: managed club not found in career teams.");
+    }
+
+    const playersMap = isPlainObject(career.playersMap) ? career.playersMap : {};
+    const squadRaw = Array.isArray(playersMap[userTeamId]) ? playersMap[userTeamId] : [];
+
+    const leagueMap = {};
+    for (const lg of career.leagues || []) {
+      if (isPlainObject(lg) && lg.id != null) {
+        leagueMap[lg.id] = lg;
+      }
+    }
+    const league = leagueMap[team.leagueId] || {};
+    const calendarDate = career.calendarDate || "";
+    const seasonYear = career.seasonYear || 0;
+    const inboxCutoff = recentDateCutoff(calendarDate, 90);
+
+    // Squad & expiring contracts
+    const squad = squadRaw.map((p) => playerStatsRow(p, true));
+    squad.sort((a, b) => {
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      return -(a.potential || 0) - -(b.potential || 0);
+    });
+    const totalWagesYearly = squad.reduce((sum, p) => sum + p.wageYearly, 0);
+    const expiring = squad.filter((p) =>
+      isExpiringContract(p.contractEnd, calendarDate, seasonYear)
+    );
+    const unhappy = squad.filter(
+      (p) => p.isUnhappyOrListed || (p.morale != null ? p.morale : 100) < 55
+    );
+    const unhappySet = new Set(unhappy);
+
+    // Youth intake & club squads
+    const academy = safeDict(team, "academy");
+    const intake = safeDict(academy, "intake");
+    const intakeBoys = summarizeYouthList(
+      intake.boys || [],
+      includeSpoilers,
+      seasonYear,
+      "Intake",
+      true
+    );
+    const academyBoys = summarizeYouthList(
+      academy.boys || [],
+      includeSpoilers,
+      seasonYear,
+      "Academy"
+    );
+    const reserveSquad = summarizeYouthList(
+      team.reserveSquad || [],
+      includeSpoilers,
+      seasonYear,
+      "Reserve"
+    );
+    const academySquad = summarizeYouthList(
+      team.academySquad || [],
+      includeSpoilers,
+      seasonYear,
+      "U19"
+    );
+
+    // Preseason friendly offers
+    const preseason = safeDict(career, "preseason");
+    const friendlyOffers = [];
+    for (const offer of preseason.offers || []) {
+      const opp = teamsById[offer.opponentId] || {};
+      let avgOvr = null;
+      if (includeSpoilers) {
+        const oppPlayers = playersMap[offer.opponentId] || [];
+        if (oppPlayers.length) {
+          avgOvr = pyRound(
+            oppPlayers.reduce((sum, p) => sum + (p.rating || 0), 0) / oppPlayers.length,
+            1
+          );
+        }
+      }
+      friendlyOffers.push({
+        date: getOrNull(offer, "date"),
+        home: Boolean(offer.home),
+        opponent: opp.name || getOrNull(offer, "opponentId"),
+        opponentAvgOVR: avgOvr,
+        opponentRep: getOrNull(opp, "reputation"),
+      });
+    }
+
+    // Domain section builders
+    const [leagueStandings, recentResults, upcoming] = buildStandingsAndFixtures(
+      career,
+      userTeamId,
+      getOrNull(team, "leagueId"),
+      teamsById,
+      playersMap
+    );
+    const [tacticsDigest, tacActions] = analyzeTactics(career, team, squadRaw);
+    const [growthDigest, devActions] = analyzeGrowth(career, squadRaw);
+    const [financesDigest, econActions] = analyzeEconomy(
+      career,
+      team,
+      totalWagesYearly,
+      inboxCutoff
+    );
+    const [marketDigest, mktActions] = analyzeMarket(squad, tacticsDigest.lineup);
+
+    // Free agents (fog-of-war safe unless includeSpoilers)
+    const scouting = safeDict(career, "scouting");
+    const knownIds = new Set(Object.keys(safeDict(scouting, "known")));
+    const faCandidates = [];
+    for (const player of career.freeAgents || []) {
+      const isKnown = knownIds.has(player.id);
+      if (!includeSpoilers && !isKnown) continue;
+      faCandidates.push(
+        Object.assign(playerStatsRow(player, includeSpoilers), { scouted: isKnown })
+      );
+    }
+    faCandidates.sort((a, b) => {
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      return (a.wageWeekly || 0) - (b.wageWeekly || 0);
+    });
+    const faSliced = faCandidates.slice(0, maxFreeAgents);
+
+    // Manager contract & abilities
+    const manager = safeDict(career, "manager");
+    const skills = safeDict(manager, "skills");
+    const earnedPts = (skills.earned || []).reduce((sum, e) => sum + ((e && e.points) || 0), 0);
+    const takenNodes = Array.isArray(skills.nodes) ? skills.nodes : [];
+    const freePoints = Math.max(0, earnedPts - takenNodes.length);
+
+    // Recent high-priority / unread inbox alerts
+    const inboxAlerts = (career.inboxMessages || [])
+      .filter(
+        (msg) =>
+          (msg.priority === "HIGH" || !msg.read) &&
+          (!inboxCutoff || (msg.date || "") >= inboxCutoff)
+      )
+      .map((msg) => ({
+        date: getOrNull(msg, "date"),
+        category: getOrNull(msg, "category"),
+        kind: getOrNull(msg, "kind"),
+        priority: getOrNull(msg, "priority"),
+        read: Boolean(msg.read),
+        params: getOrNull(msg, "params"),
+        lines: getOrNull(msg, "lines"),
+      }));
+    inboxAlerts.sort((a, b) => cmpStr(b.date || "", a.date || ""));
+
+    const renewalPriorities = expiring
+      .slice()
+      .sort((a, b) => {
+        const pa = -(a.potential || 0);
+        const pb = -(b.potential || 0);
+        if (pa !== pb) return pa - pb;
+        return -(a.rating || 0) - -(b.rating || 0);
+      })
+      .map((p) => playerBrief(p, { contractEnd: p.contractEnd }));
+
+    // Stable content-addressed action checklist items
+    const actionItems = [];
+    if (freePoints > 0) {
+      actionItems.push({
+        id: "mgr:free-skill-points",
+        tag: "Manager",
+        severity: "gold",
+        title: `Spend ${freePoints} unspent manager ability point(s)`,
+        desc: "Open Manager -> Skills and allocate your free points.",
+      });
+    }
+    actionItems.push(...tacActions);
+    actionItems.push(...devActions);
+    actionItems.push(...econActions);
+    for (const player of renewalPriorities.slice(0, 4)) {
+      actionItems.push({
+        id: `contract:${slugify(player.name)}:${player.contractEnd || ""}`,
+        tag: "Contract",
+        severity: "info",
+        title: `Contract decision: ${player.name} (${player.role}, ${player.rating}/${player.potential})`,
+        desc: `Expires ${player.contractEnd} · ${fmtComma(player.wageYearly)} €/yr`,
+      });
+    }
+    actionItems.push(...mktActions.slice(0, 4));
+
+    const leagueDisplay = league.name || league.shortName || getOrNull(team, "leagueId");
+    const leagueTotalRounds = league.totalRounds || getOrNull(career, "totalRounds");
+
+    const intakeMeta = {};
+    for (const k of ["day", "until", "pick"]) {
+      if (Object.prototype.hasOwnProperty.call(intake, k)) {
+        intakeMeta[k] = getOrNull(intake, k);
+      }
+    }
+
+    return {
+      meta: {
+        savePath: redact ? basename(rawSavePath) : rawSavePath,
+        sourceKind,
+        savedAt: getOrNull(root, "savedAt"),
+        gameVersion: getOrNull(root, "game"),
+        schema: getOrNull(root, "schema"),
+        attributeMasking: getOrNull(career, "attributeMasking"),
+        spoilersIncluded: includeSpoilers,
+      },
+      club: {
+        id: userTeamId,
+        name: getOrNull(team, "name"),
+        country: getOrNull(team, "country"),
+        leagueId: getOrNull(team, "leagueId"),
+        leagueName: leagueDisplay,
+        leagueTeams: (league.teams || []).length,
+        leagueTotalRounds,
+        leagueBroadcastPool: getOrNull(league, "broadcastPool"),
+        leagueTitleSponsor: getOrNull(league, "titleSponsor"),
+        calendarDate,
+        seasonYear,
+        currentRound: getOrNull(career, "currentRound"),
+        totalRounds: leagueTotalRounds,
+        boardTarget: getOrNull(team, "boardTarget"),
+        boardExpectedRank: getOrNull(team, "boardExpectedRank"),
+        reputation: getOrNull(team, "reputation"),
+        fanMood: getOrNull(team, "fanMood"),
+        payLevel: getOrNull(team, "payLevel"),
+      },
+      manager: {
+        name: redact ? "Manager" : getOrNull(manager, "name"),
+        reputation: getOrNull(manager, "reputation"),
+        boardConfidence: getOrNull(manager, "boardConfidence"),
+        record: {
+          managed: getOrNull(manager, "matchesManaged"),
+          W: getOrNull(manager, "wins"),
+          D: getOrNull(manager, "draws"),
+          L: getOrNull(manager, "losses"),
+        },
+        trophies: getOrNull(manager, "trophies"),
+        contract: getOrNull(manager, "contract"),
+        renewalSeason: getOrNull(manager, "renewalSeason"),
+        skills: {
+          earnedPoints: earnedPts,
+          takenNodes,
+          freePoints,
+          earnedLog: getOrNull(skills, "earned"),
+        },
+      },
+      actionItems,
+      seasonReview: getOrNull(career, "seasonReview"),
+      finances: financesDigest,
+      tactics: tacticsDigest,
+      training: getOrNull(team, "training"),
+      growthAndDev: growthDigest,
+      preseason: {
+        season: getOrNull(preseason, "season"),
+        camp: getOrNull(preseason, "camp"),
+        friendlyOffers,
+      },
+      leagueStandings,
+      recentResults,
+      upcomingFixtures: upcoming,
+      squadSummary: {
+        count: squad.length,
+        avgAge: squad.length
+          ? pyRound(squad.reduce((sum, p) => sum + (p.age || 0), 0) / squad.length, 1)
+          : 0,
+        totalWagesYearly,
+        totalValue: squad.reduce((sum, p) => sum + (p.value || 0), 0),
+        expiringCount: expiring.length,
+        expiringNextSummerCount: expiring.length,
+        unhappyCount: unhappy.length,
+        injuredCount: squad.filter((p) => (p.injuredWeeks || 0) > 0).length,
+      },
+      squad,
+      expiringContracts: expiring,
+      renewalPriorities,
+      unhappyOrListed: squad.filter(
+        (p) => unhappySet.has(p) || p.isTransferListed || p.isLoanListed
+      ),
+      marketAudit: marketDigest,
+      youth: {
+        intakeMeta,
+        intakeBoys,
+        academyBoys,
+        academyDirector: getOrNull(academy, "director"),
+        reserveSquadCount: reserveSquad.length,
+        topReserveProspects: reserveSquad.slice(0, 15),
+        academySquadCount: academySquad.length,
+        topAcademyProspects: academySquad.slice(0, 10),
+      },
+      scouting: {
+        knownCount: knownIds.size,
+        assignments: scouting.assignments || [],
+        watchLists: career.watchLists || [],
+        shortlist: career.shortlist || [],
+        incomingOffers: career.incomingOffers || [],
+        negotiations: career.negotiations || [],
+      },
+      freeAgentHighlights: faSliced,
+      recentInboxAlerts: inboxAlerts.slice(0, 30),
+    };
+  }
+
+  function applyDigestRedaction(digest, redact) {
+    if (!redact || !isPlainObject(digest)) return digest;
+    const copy = JSON.parse(JSON.stringify(digest));
+    if (isPlainObject(copy.meta) && copy.meta.savePath) {
+      copy.meta.savePath = basename(copy.meta.savePath);
+    }
+    if (isPlainObject(copy.manager)) {
+      copy.manager.name = "Manager";
+    }
+    return copy;
+  }
+
+  const api = {
+    decodeSaveBuffer,
+    extractDigestFromRoot,
+    applyDigestRedaction,
+    slugify,
+    pyRound,
+    recentDateCutoff,
+    isExpiringContract,
+    SLOT_TO_ROLES,
+  };
+
+  if (typeof globalScope !== "undefined") {
+    globalScope.WlfExtractor = api;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis);

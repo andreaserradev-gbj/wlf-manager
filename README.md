@@ -56,9 +56,17 @@ Turn your local `.wlf` save (or live in-game Electron `IndexedDB` snapshot) into
 
 ## Quick Start
 
-Requires **Python 3.10+** (standard library only — no `pip install` needed).
+### 1. Zero-Install Web App (Recommended — No Python Required)
 
-### 1. Instant HTML Dashboard (No AI Required)
+Open **[WLF Manager Web App](https://andreaserradev-gbj.github.io/wlf-manager/)** directly in any modern browser (Chrome/Edge 103+, Firefox 113+, Safari 16.4+):
+
+- Drag and drop your local `career.wlf`, live Electron `IndexedDB` blob, plain `.json` save, or pre-extracted `digest.json` — or click **Try Demo Save**.
+- Runs **100% locally in your browser** (zero server uploads, zero external CDNs, strictly read-only and spoiler-free).
+- Includes one-click **Download `digest.json`** (with optional manager-name & path redaction) to upload straight to ChatGPT, Claude, or Gemini with [prompts/web-llm-prompt.md](prompts/web-llm-prompt.md).
+
+### 2. Local CLI HTML Dashboard (Auto-Detects Your Save)
+
+Requires **Python 3.10+** (standard library only — no `pip install` needed).
 
 ```bash
 git clone https://github.com/andreaserradev-gbj/wlf-manager.git
@@ -85,7 +93,7 @@ Want to point to a specific save file?
 python3 wlf.py --save "/path/to/career.wlf" --html --open
 ```
 
-### 2. Use with an AI Coding Agent (Claude Code, Codex, Cursor, Antigravity)
+### 3. Use with an AI Coding Agent (Claude Code, Codex, Cursor, Antigravity)
 
 **Option A — Open your agent inside the cloned folder:**
 The repo includes `AGENTS.md`, `CLAUDE.md`, and `.agents/skills/wlf-season-planner/SKILL.md`, so opening your agent here loads the skill automatically. Try asking:
@@ -99,12 +107,14 @@ npx skills add andreaserradev-gbj/wlf-manager
 ```
 *(When running outside this repo, add `local/` to that workspace's `.gitignore` or pass custom `--out` / `--html` paths.)*
 
-### 3. Use with ChatGPT / Claude.ai / Gemini (Web)
+### 4. Use with ChatGPT / Claude.ai / Gemini (Web)
+
+Generate `digest.json` via the [Web App](https://andreaserradev-gbj.github.io/wlf-manager/) (**Download `digest.json`**) or via CLI:
 
 ```bash
 python3 wlf.py --out local/digest.json
 ```
-Upload `local/digest.json` and paste a prompt from [prompts/web-llm-prompt.md](prompts/web-llm-prompt.md).
+Upload `digest.json` and paste a prompt from [prompts/web-llm-prompt.md](prompts/web-llm-prompt.md).
 
 ---
 
@@ -155,12 +165,25 @@ wlf-manager/
 │   ├── references/
 │   │   └── game-mechanics.md                    # Community-editable WLF mechanics guide
 │   └── scripts/
+│       ├── assets/
+│       │   ├── dashboard.css                    # Canonical dark-mode dashboard styles (CLI + Web)
+│       │   └── dashboard.js                     # Canonical re-entrant dashboard renderer (CLI + Web)
 │       ├── extract_wlf.py                       # Read-only .wlf + IndexedDB extractor
-│       └── render_dashboard.py                  # Zero-dependency HTML dashboard builder
+│       └── render_dashboard.py                  # Zero-dependency single-file HTML builder
+├── web/                                         # Zero-install client-side GitHub Pages web app
+│   ├── index.html                               # Drag-and-drop shell & dashboard mount point
+│   ├── app.css                                  # Web shell styles
+│   ├── app.js                                   # Dropzone, demo loader, redaction & digest export
+│   └── wlf-extractor.js                         # Client-side save decoder & 1:1 digest extractor
+├── scripts/
+│   └── build_pages.py                           # Static site assembler (_site/) & local preview server
 ├── presets/training-plans/                      # Starter WLF training JSON presets
 ├── prompts/web-llm-prompt.md                    # Copy-paste prompts for web LLMs
 ├── docs/screenshots/                            # README demo screenshots (anonymized)
-├── tests/test_mvp.py                            # Zero-dependency unit tests
+├── tests/
+│   ├── test_mvp.py                              # Python extractor & offline HTML unit tests
+│   └── test_web.py                              # Node Python-vs-JS parity & static build tests
+├── _site/                                       # GITIGNORED — built static site for GitHub Pages
 └── local/                                       # GITIGNORED — all your personal files live here
     ├── digest.json
     ├── reports/                                 # Generated HTML dashboards
@@ -174,7 +197,11 @@ Everything inside `local/` is gitignored so your personal career reports, digest
 ## Development & Tests
 
 ```bash
+# Run Python unit tests, Node JS syntax checks, Python-vs-JS parity, and static build tests
 python3 -m unittest discover -s tests -v
+
+# Build and locally preview the GitHub Pages web app at http://127.0.0.1:8000/
+python3 scripts/build_pages.py --serve --port 8000
 ```
 
 If a World League Football game update changes the save schema or game mechanics, please open an issue with a redacted digest (`python3 wlf.py --out local/digest.json --redact`) or submit a PR to update [game-mechanics.md](.agents/skills/wlf-season-planner/references/game-mechanics.md) or the scripts!

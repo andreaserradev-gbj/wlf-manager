@@ -4,6 +4,9 @@ local/
 *-digest.json
 wlf-digest.json
 
+# Generated GitHub Pages static site
+_site/
+
 # Python
 __pycache__/
 *.py[cod]
