@@ -5,18 +5,18 @@
   const SOURCE_LABEL_MAP = {
     "indexeddb-live": "Live IndexedDB",
     "cloud": "Cloud .wlf",
-    "json": "JSON Save",
+    "json": "JSON save",
     "gzip-json": "Gzip JSON",
-    "browser-file": "Browser File",
+    "browser-file": "Browser file",
     "digest-json": "Digest JSON",
   };
   const TAG_CAT_MAP = {
-    Manager: "cat-emerald",
-    Tactics: "cat-emerald",
-    Growth: "cat-blue",
-    Economy: "cat-gold",
-    Contract: "cat-gold",
-    Market: "cat-gold",
+    Manager: "cat-manager",
+    Tactics: "cat-tactics",
+    Growth: "cat-growth",
+    Economy: "cat-economy",
+    Contract: "cat-contract",
+    Market: "cat-market",
   };
 
   function esc(value) {
@@ -49,7 +49,6 @@
     if (rating == null) return "";
     if (rating >= Math.max(78, xiAvg + 5)) return "elite";
     if (rating >= xiAvg) return "hi";
-    if (rating >= xiAvg - 5) return "mid";
     return "";
   }
 
@@ -57,50 +56,110 @@
     return ROLE_CLASS_MAP[roleGroup] || "r-mid";
   }
 
-  function badge(text, cls) {
-    return `<span class="badge ${cls}">${esc(text)}</span>`;
+  function badge(text, cls, title) {
+    const titleAttr = title ? ` title="${esc(title)}"` : "";
+    return `<span class="badge ${cls}"${titleAttr}>${esc(text)}</span>`;
+  }
+
+  function readUrlState() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return {
+        filter: params.get("filter") || "all",
+        q: params.get("q") || "",
+        sort: params.get("sort") || "rating",
+        dir: params.get("dir") === "asc" ? 1 : -1,
+      };
+    } catch (_) {
+      return { filter: "all", q: "", sort: "rating", dir: -1 };
+    }
+  }
+
+  function writeUrlState(state) {
+    try {
+      const url = new URL(window.location.href);
+      if (state.filter && state.filter !== "all") url.searchParams.set("filter", state.filter);
+      else url.searchParams.delete("filter");
+      if (state.q) url.searchParams.set("q", state.q);
+      else url.searchParams.delete("q");
+      if (state.sort && state.sort !== "rating") url.searchParams.set("sort", state.sort);
+      else url.searchParams.delete("sort");
+      if (state.dir === 1) url.searchParams.set("dir", "asc");
+      else url.searchParams.delete("dir");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch (_) {}
   }
 
   function buildShellHtml(clubName, initials, metaSource, metaSaved, footerNote) {
+    const sourceText = SOURCE_LABEL_MAP[metaSource] || metaSource;
     return `
 <div class="container">
-  <header class="hero">
-    <div class="club-id">
-      <div class="crest">${esc(initials)}</div>
-      <div class="club-meta">
-        <div class="club-title-row">
-          <span class="club-status-dot" aria-hidden="true"></span>
-          <h1 data-el="hero-title">${esc(clubName)}</h1>
-        </div>
-        <div class="subtitle" data-el="hero-sub"></div>
+  <header class="scoreboard">
+    <div class="sb-rank" data-el="sb-rank"></div>
+    <div class="sb-club">
+      <div class="sb-club-top">
+        <div class="sb-crest" aria-hidden="true">${esc(initials)}</div>
+        <h1 data-el="hero-title">${esc(clubName)}</h1>
       </div>
+      <div class="sb-meta" data-el="hero-sub"></div>
     </div>
-    <div class="hero-pills" data-el="hero-pills"></div>
+    <div class="sb-xi" data-el="sb-xi"></div>
   </header>
 
+  <div class="ledger-strip" data-el="kpi-grid"></div>
+
   <nav class="section-nav" data-el="section-nav" aria-label="Dashboard sections">
-    <a href="#sec-actions" class="active">Action Checklist</a>
+    <a href="#sec-tactics" class="active">Tactics &amp; Dispatch</a>
     <a href="#sec-season">Standings &amp; Form</a>
-    <a href="#sec-tactics">Tactics &amp; XI</a>
-    <a href="#sec-squad">Full Squad</a>
+    <a href="#sec-squad">Squad Ledger</a>
     <a href="#sec-growth">Growth &amp; Youth</a>
     <a href="#sec-economy">Economy &amp; Stadium</a>
     <a href="#sec-market">Market &amp; Renewals</a>
   </nav>
 
-  <div class="kpi-grid" data-el="kpi-grid"></div>
-
-  <section id="sec-actions">
-    <div class="sec-head">
-      <div><h2>Priority Action Checklist</h2><p>Auto-generated from live save flags — progress persists locally in your browser.</p></div>
+  <section id="sec-tactics" class="spread-opening">
+    <div>
+      <div class="col-head">
+        <h2 data-el="pitch-title">Starting XI</h2>
+        <span class="card-meta" data-el="pitch-meta"></span>
+      </div>
+      <div class="pitch-plate">
+        <div class="pitch" data-el="pitch">
+          <svg class="pitch-svg" viewBox="0 0 800 510" preserveAspectRatio="none" aria-hidden="true">
+            <rect class="pitch-stripe" x="0" y="0" width="800" height="51"/>
+            <rect class="pitch-stripe" x="0" y="102" width="800" height="51"/>
+            <rect class="pitch-stripe" x="0" y="204" width="800" height="51"/>
+            <rect class="pitch-stripe" x="0" y="306" width="800" height="51"/>
+            <rect class="pitch-stripe" x="0" y="408" width="800" height="51"/>
+            <rect class="pitch-line" x="18" y="18" width="764" height="474"/>
+            <line class="pitch-line" x1="18" y1="255" x2="782" y2="255"/>
+            <circle class="pitch-line" cx="400" cy="255" r="56"/>
+            <circle cx="400" cy="255" r="3" fill="rgba(245, 242, 235, 0.45)"/>
+            <rect class="pitch-line" x="210" y="18" width="380" height="86"/>
+            <rect class="pitch-line" x="305" y="18" width="190" height="36"/>
+            <path class="pitch-line" d="M 332 104 A 68 38 0 0 0 468 104"/>
+            <circle cx="400" cy="76" r="2.6" fill="rgba(245, 242, 235, 0.4)"/>
+            <rect class="pitch-line" x="210" y="406" width="380" height="86"/>
+            <rect class="pitch-line" x="305" y="456" width="190" height="36"/>
+            <path class="pitch-line" d="M 332 406 A 68 38 0 0 1 468 406"/>
+            <circle cx="400" cy="434" r="2.6" fill="rgba(245, 242, 235, 0.4)"/>
+          </svg>
+        </div>
+        <div class="plate-caption" data-el="pitch-caption"></div>
+      </div>
+      <div class="tactics-notes" data-el="tactics-side"></div>
     </div>
-    <div class="card card-flush">
-      <div class="checklist-header">
+
+    <div id="sec-actions">
+      <div class="col-head">
+        <h2>Action Dispatch</h2>
+        <span class="card-meta" data-el="check-progress-lbl">0 of 0 resolved</span>
+      </div>
+      <div class="dispatch-bar">
         <div class="progress-wrap">
-          <span class="progress-label" data-el="check-progress-lbl">0 of 0 complete</span>
           <div class="progress-bar"><div class="progress-fill" data-el="check-progress-fill"></div></div>
         </div>
-        <button class="btn" type="button" data-el="reset-checks">Reset Checklist</button>
+        <button class="btn" type="button" data-el="reset-checks" title="Clear saved progress for this club and season">Reset checklist</button>
       </div>
       <div data-el="checklist-body"></div>
     </div>
@@ -108,52 +167,29 @@
 
   <section id="sec-season">
     <div class="sec-head">
-      <div><h2>Standings, Form &amp; Schedule</h2><p>League table snapshot, recent results with xG, and upcoming fixtures.</p></div>
+      <h2>Standings &amp; Form</h2>
     </div>
     <div class="grid-2" data-el="season-grid"></div>
   </section>
 
-  <section id="sec-tactics">
-    <div class="sec-head">
-      <div><h2>Tactics &amp; Starting XI</h2><p>Current formation, positional fit, fatigue alerts, and tactical instructions.</p></div>
-    </div>
-    <div class="pitch-layout">
-      <div class="card">
-        <h3 data-el="pitch-title">Starting XI</h3>
-        <div class="pitch" data-el="pitch">
-          <svg class="pitch-svg" viewBox="0 0 800 510" preserveAspectRatio="none" aria-hidden="true">
-            <rect class="pitch-line" x="18" y="18" width="764" height="474" rx="4"/>
-            <line class="pitch-line" x1="18" y1="255" x2="782" y2="255"/>
-            <circle class="pitch-line" cx="400" cy="255" r="56"/>
-            <circle cx="400" cy="255" r="3" fill="#1c3527"/>
-            <rect class="pitch-line" x="210" y="18" width="380" height="86"/>
-            <rect class="pitch-line" x="305" y="18" width="190" height="36"/>
-            <rect class="pitch-line" x="210" y="406" width="380" height="86"/>
-            <rect class="pitch-line" x="305" y="456" width="190" height="36"/>
-          </svg>
-        </div>
-      </div>
-      <div class="card" data-el="tactics-side"></div>
-    </div>
-  </section>
-
   <section id="sec-squad">
     <div class="sec-head">
-      <div><h2>First-Team Squad</h2><p>Filter by contract status, upside, or transfer status. Click column headers to sort.</p></div>
+      <h2>First-Team Squad Ledger</h2>
+      <span class="sec-note" data-el="squad-count-note"></span>
     </div>
     <div class="filter-bar" data-el="squad-filters">
       <div class="filter-chips">
         <button class="btn active" type="button" data-filter="all">All</button>
         <button class="btn" type="button" data-filter="expiring">Expiring</button>
-        <button class="btn" type="button" data-filter="highpot">High POT Gap (&ge;5)</button>
-        <button class="btn" type="button" data-filter="sell">Unhappy / Listed</button>
-        <button class="btn" type="button" data-filter="youth">U21 (&le;21)</button>
+        <button class="btn" type="button" data-filter="highpot" title="Players with potential at least 5 points above current OVR">High upside (+5)</button>
+        <button class="btn" type="button" data-filter="sell">Unhappy or listed</button>
+        <button class="btn" type="button" data-filter="youth">U21</button>
       </div>
       <div class="search-wrap">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
-        <input class="search-input" data-el="squad-search" type="search" placeholder="Search player or role..." />
+        <input class="search-input" data-el="squad-search" type="search" placeholder="Search player or role..." aria-label="Search squad by player or role" />
       </div>
     </div>
     <div class="table-wrap">
@@ -175,33 +211,37 @@
         </thead>
         <tbody data-el="squad-tbody"></tbody>
       </table>
+      <div data-el="squad-more"></div>
     </div>
   </section>
 
   <section id="sec-growth">
     <div class="sec-head">
-      <div><h2>Growth, Focuses &amp; Youth Pipeline</h2><p>Individual development flags, biggest potential gaps, and top youth/reserve prospects.</p></div>
+      <h2>Growth &amp; Youth</h2>
     </div>
     <div class="grid-2" data-el="growth-grid"></div>
   </section>
 
   <section id="sec-economy">
     <div class="sec-head">
-      <div><h2>Economy, Sponsors &amp; Stadium</h2><p>Cash buffer, wage ratio, attendance fill, payables, and sponsor lock checks.</p></div>
+      <h2>Economy &amp; Stadium</h2>
     </div>
     <div class="grid-2" data-el="economy-grid"></div>
   </section>
 
   <section id="sec-market">
     <div class="sec-head">
-      <div><h2>Market, Renewals &amp; Scouted Free Agents</h2><p>Positional depth audit, priority renewals, offload candidates, and scouted free agents.</p></div>
+      <h2>Market &amp; Renewals</h2>
     </div>
     <div class="grid-2" data-el="market-grid"></div>
   </section>
 
   <footer>
-    <span>Generated by <strong>WLF Manager</strong> (read-only companion for World League Football)${footerNote ? " &middot; " + esc(footerNote) : ""}</span>
-    <span data-el="footer-meta">Source: ${esc(metaSource)} &middot; Saved: ${esc(metaSaved)}</span>
+    <span>WLF Manager (read-only companion for World League Football)${footerNote ? " — " + esc(footerNote) : ""}</span>
+    <span class="footer-meta" data-el="footer-meta">
+      <span>Source: ${esc(sourceText)}</span>
+      <span>Saved: ${esc(metaSaved)}</span>
+    </span>
   </footer>
 </div>`;
   }
@@ -222,6 +262,7 @@
     const totalRounds = club.leagueTotalRounds || club.totalRounds;
     const clubName = club.name || "World League Football Club";
     const sourceKind = meta.sourceKind || "cloud";
+    const userRow = standings.userRow;
 
     rootEl.innerHTML = buildShellHtml(
       clubName,
@@ -234,111 +275,235 @@
     const $ = (sel) => rootEl.querySelector(sel);
     const $$ = (sel) => rootEl.querySelectorAll(sel);
 
-    // Active section nav link toggle on click
-    $$('[data-el="section-nav"] a').forEach((link) => {
-      link.addEventListener("click", () => {
-        $$('[data-el="section-nav"] a').forEach((a) => a.classList.remove("active"));
-        link.classList.add("active");
+    // Section nav active state + scroll spy
+    const navLinks = Array.from($$('[data-el="section-nav"] a'));
+    function setActiveNav(hash) {
+      navLinks.forEach((a) => {
+        a.classList.toggle("active", a.getAttribute("href") === hash);
       });
+    }
+    navLinks.forEach((link) => {
+      link.addEventListener("click", () => setActiveNav(link.getAttribute("href")));
     });
+    if (window.location.hash && navLinks.some((a) => a.getAttribute("href") === window.location.hash)) {
+      setActiveNav(window.location.hash);
+    }
+    if (typeof IntersectionObserver !== "undefined") {
+      const sections = Array.from($$("section[id]"));
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.filter((e) => e.isIntersecting);
+          if (visible.length) setActiveNav("#" + visible[0].target.id);
+        },
+        { rootMargin: "-20% 0px -65% 0px", threshold: 0 }
+      );
+      sections.forEach((sec) => observer.observe(sec));
+    }
 
-    // 1. Hero
-    $('[data-el="hero-sub"]').textContent = [
-      club.leagueName || club.leagueId || "League",
-      club.calendarDate ? `Date: ${club.calendarDate}` : null,
-      club.currentRound ? `Round ${club.currentRound}/${totalRounds || "?"}` : null,
-      manager.name ? `Manager: ${manager.name}` : null,
-    ].filter(Boolean).join(" · ");
+    // 1. Scoreboard Header (Dir 3)
+    const rankNum = userRow ? `#${userRow.rank}` : "PRE";
+    const rankSub = userRow
+      ? `${userRow.PTS} PTS / ${userRow.GD >= 0 ? "+" + userRow.GD : userRow.GD} GD`
+      : "PRE-SEASON";
+    $('[data-el="sb-rank"]').innerHTML = `
+      <span class="sb-rank-num">${esc(rankNum)}</span>
+      <span class="sb-rank-sub">${esc(rankSub)}</span>
+    `;
 
-    const heroPills = [];
     const targetTxt = club.boardTarget || (club.boardExpectedRank ? `Expected #${club.boardExpectedRank}` : null);
-    if (targetTxt) heroPills.push(`<span class="mission-pill">Target: <strong>${esc(targetTxt)}</strong></span>`);
-    heroPills.push(badge(
-      meta.spoilersIncluded ? "Spoilers ON" : "Spoiler-Free",
-      meta.spoilersIncluded ? "b-amber" : "b-green"
-    ));
-    heroPills.push(badge(SOURCE_LABEL_MAP[sourceKind] || sourceKind, "b-blue"));
-    $('[data-el="hero-pills"]').innerHTML = heroPills.join("");
+    const metaSpans = [
+      `<span><strong>${esc(club.leagueName || club.leagueId || "League")}</strong></span>`,
+      club.calendarDate ? `<span>${esc(club.calendarDate)}</span>` : null,
+      club.currentRound ? `<span>Round <strong>${esc(club.currentRound)} / ${esc(totalRounds || "?")}</strong></span>` : null,
+      manager.name ? `<span>Manager <strong>${esc(manager.name)}</strong></span>` : null,
+      targetTxt ? `<span class="sb-target">Target <strong>${esc(targetTxt)}</strong></span>` : null,
+      meta.spoilersIncluded ? badge("Spoilers enabled", "b-amber", "Includes unscouted free agents and hidden youth potential") : null,
+    ].filter(Boolean);
+    $('[data-el="hero-sub"]').innerHTML = metaSpans.join("");
 
-    // 2. KPI Strip (3x2 telemetry grid)
-    const allFlagsCount = (tactics.tacticalFlags || []).length + (growth.flags || []).length + (finances.economyFlags || []).length;
-    const userRow = standings.userRow;
-    const kpis = [
+    $('[data-el="sb-xi"]').innerHTML = `
+      <span class="sb-xi-num">${esc(xiAvg)}</span>
+      <span class="sb-xi-label">XI AVG ${esc(tactics.formation || "LINEUP")}</span>
+    `;
+
+    // 2. Broadsheet Ruled Ledger Strip (5 non-duplicated metrics)
+    const tacCount = (tactics.tacticalFlags || []).length;
+    const devCount = (growth.flags || []).length;
+    const econCount = (finances.economyFlags || []).length;
+    const allFlagsCount = tacCount + devCount + econCount;
+    const expiringCount = (DIGEST.renewalPriorities || []).length;
+    const squadCount = (DIGEST.squadSummary || {}).count || 0;
+    const squadAvgAge = (DIGEST.squadSummary || {}).avgAge || "?";
+
+    const ledgerCells = [
       {
-        label: "League Standing",
-        val: userRow ? `#${userRow.rank} (${userRow.PTS} pts)` : "Pre-Season",
-        sub: userRow ? `${userRow.W}W-${userRow.D}D-${userRow.L}L · GD ${userRow.GD >= 0 ? "+" + userRow.GD : userRow.GD}` : (targetTxt || "No matches played"),
-        cls: userRow && club.boardExpectedRank && userRow.rank <= club.boardExpectedRank ? "good" : "gold",
-      },
-      {
-        label: "Cash Balance",
+        label: "Cash balance",
         val: fmtMoney(finances.cash),
-        sub: finances.transferBudget != null ? `Transfer budget: ${fmtMoney(finances.transferBudget)}` : `Bank debt: ${fmtMoney(finances.bankLoan || 0)}`,
-        cls: finances.lowCashBuffer ? "alert" : "good",
+        sub: finances.transferBudget != null
+          ? `Transfer budget ${fmtMoney(finances.transferBudget)}`
+          : `Bank loan ${fmtMoney(finances.bankLoan || 0)}`,
+        cls: finances.lowCashBuffer ? "alert" : "",
       },
       {
-        label: "Annual Wages",
+        label: "Annual wages",
         val: fmtMoney(finances.wageBillYearly),
-        sub: finances.wageToRevenuePct != null ? `${finances.wageToRevenuePct}% of est. revenue` : `${(DIGEST.squadSummary || {}).count || 0} first-team players`,
-        cls: finances.highWageRatio ? "warn" : "good",
+        sub: finances.wageToRevenuePct != null
+          ? `${finances.wageToRevenuePct}% of est. revenue`
+          : `${squadCount} first-team players`,
+        cls: finances.highWageRatio ? "warn" : "",
       },
       {
-        label: "Squad Strength",
-        val: `${xiAvg} XI Avg`,
-        sub: `${(DIGEST.squadSummary || {}).count || 0} players · Avg age ${(DIGEST.squadSummary || {}).avgAge || "?"}`,
-        cls: "good",
+        label: "Squad profile",
+        val: `${squadCount} players`,
+        sub: userRow
+          ? `${userRow.W}W-${userRow.D}D-${userRow.L}L, avg age ${squadAvgAge}`
+          : `Average age ${squadAvgAge}`,
+        cls: "",
       },
       {
-        label: "Expiring Contracts",
-        val: String((DIGEST.renewalPriorities || []).length),
-        sub: `${(DIGEST.squadSummary || {}).unhappyCount || 0} unhappy · ${(DIGEST.squadSummary || {}).injuredCount || 0} injured`,
-        cls: (DIGEST.renewalPriorities || []).length >= 3 ? "warn" : "good",
+        label: "Expiring contracts",
+        val: String(expiringCount),
+        sub: `${(DIGEST.squadSummary || {}).unhappyCount || 0} unhappy, ${(DIGEST.squadSummary || {}).injuredCount || 0} injured`,
+        cls: expiringCount >= 3 ? "warn" : "",
       },
       {
-        label: "Active Alerts",
+        label: "Active alerts",
         val: String(allFlagsCount),
-        sub: `${(tactics.tacticalFlags || []).length} tac · ${(growth.flags || []).length} dev · ${(finances.economyFlags || []).length} econ`,
-        cls: allFlagsCount >= 6 ? "alert" : (allFlagsCount > 0 ? "warn" : "good"),
+        sub: `${tacCount} tactics, ${devCount} growth, ${econCount} economy`,
+        cls: allFlagsCount >= 6 ? "alert" : (allFlagsCount > 0 ? "warn" : ""),
       },
     ];
-    $('[data-el="kpi-grid"]').innerHTML = kpis.map(k => `
-      <div class="kpi-card ${k.cls}">
-        <div>
-          <div class="kpi-head">
-            <span class="kpi-tri" aria-hidden="true"></span>
-            <span class="kpi-label">${esc(k.label)}</span>
-          </div>
-          <div class="kpi-val">${esc(k.val)}</div>
-        </div>
-        <div class="kpi-sub">${esc(k.sub)}</div>
+    $('[data-el="kpi-grid"]').innerHTML = ledgerCells.map((k) => `
+      <div class="ledger-cell ${k.cls}">
+        <span class="ledger-k">${esc(k.label)}</span>
+        <span class="ledger-v">${esc(k.val)}</span>
+        <span class="ledger-s" title="${esc(k.sub)}">${esc(k.sub)}</span>
       </div>
     `).join("");
 
-    // 3. Action Checklist (stable content-addressed IDs, localStorage persisted per club+season)
+    // 3. Tactical Pitch Plate & Side Notes (Opening Spread Left)
+    (function renderTactics() {
+      $('[data-el="pitch-title"]').textContent = `Starting XI — ${tactics.formation || "Lineup"}`;
+      $('[data-el="pitch-meta"]').textContent = `XI Average ${xiAvg}`;
+      const lineup = tactics.lineup || [];
+      const pitch = $('[data-el="pitch"]');
+      const defaultCoords = {
+        GK: [50, 88],
+        LB: [14, 70], LWB: [13, 62], CB: [50, 70], RB: [86, 70], RWB: [87, 62],
+        DM: [50, 57], LM: [15, 45], CM: [50, 52], RM: [85, 45],
+        CAM: [50, 35], LW: [16, 29], RW: [84, 29], ST: [50, 12],
+      };
+      const slotCounts = {};
+      lineup.forEach((p) => { const s = p.slot || "CM"; slotCounts[s] = (slotCounts[s] || 0) + 1; });
+      const slotSeen = {};
+
+      lineup.forEach((p) => {
+        const s = p.slot || "CM";
+        const idx = slotSeen[s] || 0;
+        slotSeen[s] = idx + 1;
+        const total = slotCounts[s] || 1;
+        let x, y;
+        if (typeof p.slotX === "number" && typeof p.slotY === "number") {
+          x = p.slotX <= 1 ? p.slotX * 100 : p.slotX;
+          y = p.slotY <= 1 ? p.slotY * 100 : p.slotY;
+          x = Math.max(10, Math.min(90, x));
+          y = Math.max(11, Math.min(87, y));
+        } else {
+          const base = defaultCoords[s] || [50, 50];
+          y = base[1];
+          if (total === 1) {
+            x = base[0];
+          } else {
+            const span = total === 2 ? 28 : 48;
+            x = 50 - span / 2 + (span / (total - 1)) * idx;
+          }
+        }
+        const classes = ["p-token"];
+        if (!p.isNaturalFit) classes.push("oop");
+        else if ((p.rating || 0) >= xiAvg + 5) classes.push("elite");
+        if (p.isFatigued) classes.push("tired");
+        const el = document.createElement("div");
+        el.className = classes.join(" ");
+        el.style.left = x + "%";
+        el.style.top = y + "%";
+
+        const subSpans = [`<span>${esc(p.slot || p.naturalRole || "?")}</span>`];
+        if (p.energy != null && p.energy < 85) subSpans.push(`<span>${esc(p.energy)}%</span>`);
+        if (!p.isNaturalFit) subSpans.push(`<span title="Out of natural position (${esc(p.naturalRole || "?")})">OOP</span>`);
+
+        const tooltipParts = [p.playerName];
+        if (p.naturalRole) tooltipParts.push(`Natural ${p.naturalRole}`);
+        if (p.slotInstruction) tooltipParts.push(p.slotInstruction);
+        if (p.energy != null) tooltipParts.push(`Energy ${p.energy}%`);
+
+        el.title = tooltipParts.join(" — ");
+        el.innerHTML = `
+          <div class="p-dot">${esc(p.rating != null ? p.rating : "?")}</div>
+          <div class="p-name">${esc(p.playerName)}</div>
+          <div class="p-sub">${subSpans.join("")}</div>
+        `;
+        pitch.appendChild(el);
+      });
+
+      const sysBits = [tactics.mentality, tactics.tempo ? `${tactics.tempo} tempo` : null, tactics.pressing ? `${tactics.pressing} press` : null].filter(Boolean);
+      const capParts = [];
+      if (sysBits.length) capParts.push(`<span>System: <strong>${esc(sysBits.join(", "))}</strong></span>`);
+      if (tactics.captain) capParts.push(`<span>Captain: <strong>${esc(tactics.captain)}</strong></span>`);
+      const bench = tactics.bench || [];
+      if (bench.length) capParts.push(`<span>Bench: <strong>${esc(bench.join(", "))}</strong></span>`);
+      $('[data-el="pitch-caption"]').innerHTML = capParts.join("");
+
+      const tacFlags = tactics.tacticalFlags || [];
+      const extraInstructions = [
+        ["Build-up / Attack", [tactics.buildUp, tactics.attackPlan].filter(Boolean).join(" / ")],
+        ["Line / Aggression", [tactics.line, tactics.aggression].filter(Boolean).join(" / ")],
+      ].filter((pair) => pair[1]);
+
+      const notesHost = $('[data-el="tactics-side"]');
+      if (!tacFlags.length && !extraInstructions.length) {
+        notesHost.style.display = "none";
+      } else {
+        notesHost.innerHTML = `
+          ${extraInstructions.length ? `<div style="margin-bottom:12px;font-size:12.5px;color:var(--muted)">${extraInstructions.map(([k, v]) => `<span style="margin-right:16px">${esc(k)}: <strong style="color:var(--ink)">${esc(v)}</strong></span>`).join("")}</div>` : ""}
+          <div class="tactics-notes-head">
+            <span>Tactical Flags</span>
+            ${tacFlags.length ? badge(String(tacFlags.length), "b-amber") : '<span class="card-meta">None</span>'}
+          </div>
+          ${tacFlags.length ? `<ul class="flag-list">${tacFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:4px 0">All starters are natural fits with healthy energy.</p>'}
+        `;
+      }
+    })();
+
+    // 4. Action Dispatch Checklist (Opening Spread Right, capped at 8)
     const actionItems = DIGEST.actionItems || [];
     const storageKey = `wlf_checks_${club.id || "club"}_${club.seasonYear || "s"}`;
     let savedChecks = {};
+    let showAllActions = false;
+    const CHECKLIST_LIMIT = 8;
     try { savedChecks = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch (_) {}
 
     function renderChecklist() {
       const body = $('[data-el="checklist-body"]');
       if (!actionItems.length) {
-        body.innerHTML = '<p class="empty-state" style="padding:18px 20px">No urgent alerts flagged right now — club looks clean!</p>';
-        $('[data-el="check-progress-lbl"]').textContent = "0 of 0 complete";
+        body.innerHTML = '<p class="empty-state">No urgent alerts flagged right now.</p>';
+        $('[data-el="check-progress-lbl"]').textContent = "0 of 0 resolved";
         $('[data-el="check-progress-fill"]').style.width = "100%";
         return;
       }
       let doneCount = 0;
-      body.innerHTML = actionItems.map(item => {
+      actionItems.forEach((item) => { if (savedChecks[item.id]) doneCount++; });
+      const visible = showAllActions ? actionItems : actionItems.slice(0, CHECKLIST_LIMIT);
+      const hiddenCount = actionItems.length - visible.length;
+
+      const itemsHtml = visible.map((item) => {
         const checked = !!savedChecks[item.id];
-        if (checked) doneCount++;
-        const catCls = TAG_CAT_MAP[item.tag] || "cat-muted";
+        const catCls = TAG_CAT_MAP[item.tag] || "";
         return `
           <label class="check-item ${checked ? "done" : ""}" data-id="${esc(item.id)}">
             <input type="checkbox" ${checked ? "checked" : ""} />
             <div class="check-content">
               <div class="check-title">
-                <span class="cat-tag ${catCls}">${esc(item.tag)}</span>
+                <span class="check-cat ${catCls}">${esc(item.tag)}</span>
                 <span class="check-title-text">${esc(item.title)}</span>
               </div>
               <div class="check-desc">${esc(item.desc)}</div>
@@ -346,10 +511,19 @@
           </label>
         `;
       }).join("");
+
+      const toggleHtml = actionItems.length > CHECKLIST_LIMIT
+        ? `<button type="button" class="btn-link" data-el="toggle-actions">${
+            showAllActions ? "Show fewer actions" : `Show ${hiddenCount} more action${hiddenCount === 1 ? "" : "s"}`
+          }</button>`
+        : "";
+
+      body.innerHTML = itemsHtml + toggleHtml;
       const pct = Math.round((doneCount / actionItems.length) * 100);
       $('[data-el="check-progress-fill"]').style.width = pct + "%";
-      $('[data-el="check-progress-lbl"]').textContent = `${doneCount} of ${actionItems.length} complete`;
-      body.querySelectorAll(".check-item input").forEach(cb => {
+      $('[data-el="check-progress-lbl"]').textContent = `${doneCount} of ${actionItems.length} resolved`;
+
+      body.querySelectorAll(".check-item input").forEach((cb) => {
         cb.addEventListener("change", (e) => {
           const id = e.target.closest(".check-item").dataset.id;
           savedChecks[id] = e.target.checked;
@@ -357,6 +531,14 @@
           renderChecklist();
         });
       });
+
+      const toggleBtn = body.querySelector('[data-el="toggle-actions"]');
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          showAllActions = !showAllActions;
+          renderChecklist();
+        });
+      }
     }
     renderChecklist();
     $('[data-el="reset-checks"]').addEventListener("click", () => {
@@ -365,18 +547,18 @@
       renderChecklist();
     });
 
-    // 4. Standings, Recent Results & Upcoming Fixtures
+    // 5. Standings, Recent Results & Upcoming Fixtures
     (function renderSeason() {
       const topRows = (standings.tableTop || []).slice();
-      if (userRow && !topRows.some(r => r.teamId === userRow.teamId)) topRows.push(userRow);
+      if (userRow && !topRows.some((r) => r.teamId === userRow.teamId)) topRows.push(userRow);
       const tableHtml = topRows.length ? `
-        <div class="table-wrap"><table>
+        <div class="ledger-box"><table>
           <thead><tr><th>#</th><th>Club</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>PTS</th></tr></thead>
           <tbody>
-            ${topRows.map(r => `
+            ${topRows.map((r) => `
               <tr class="${r.teamId === club.id ? "row-user" : ""}">
                 <td>${r.rank}</td>
-                <td>${esc(r.team)}</td>
+                <td><strong>${esc(r.team)}</strong></td>
                 <td>${r.P}</td><td>${r.W}</td><td>${r.D}</td><td>${r.L}</td>
                 <td>${r.GD >= 0 ? "+" + r.GD : r.GD}</td>
                 <td><strong>${r.PTS}</strong></td>
@@ -390,16 +572,16 @@
       const upcoming = DIGEST.upcomingFixtures || [];
       const friendlies = (DIGEST.preseason && DIGEST.preseason.friendlyOffers) || [];
       const resHtml = recent.length ? `
-        <div class="table-wrap"><table>
+        <div class="ledger-box"><table>
           <thead><tr><th>Date</th><th>H/A</th><th>Opponent</th><th>Score</th><th>xG</th><th>MoM</th></tr></thead>
           <tbody>
-            ${recent.slice(0, 8).map(r => {
-              const cls = r.result === "W" ? "b-green" : (r.result === "D" ? "b-amber" : "b-red");
+            ${recent.slice(0, 8).map((r) => {
+              const cls = r.result === "W" ? "t-good" : (r.result === "D" ? "t-amber" : "t-red");
               return `<tr>
                 <td>${esc(r.date)}</td>
                 <td>${r.home ? "H" : "A"}</td>
-                <td>${esc(r.opponent)}</td>
-                <td>${badge(`${r.result} ${r.score}`, cls)}</td>
+                <td><strong>${esc(r.opponent)}</strong></td>
+                <td class="${cls}"><strong>${esc(r.result)} ${esc(r.score)}</strong></td>
                 <td>${esc(r.xG || "—")}</td>
                 <td>${esc(r.manOfMatch || "—")}</td>
               </tr>`;
@@ -408,110 +590,64 @@
         </table></div>
       ` : '<p class="empty-state">No recent results recorded.</p>';
 
-      const upItems = upcoming.map(u => `<li><strong>${esc(u.date)}</strong> · ${u.home ? "Home" : "Away"} vs <strong>${esc(u.opponent)}</strong></li>`);
-      const frItems = friendlies.slice(0, 5).map(f => {
-        const info = f.opponentAvgOVR != null ? `avg OVR ${f.opponentAvgOVR}` : (f.opponentRep != null ? `rep ${Math.round(f.opponentRep)}` : "friendly");
-        return `<li><strong>${esc(f.date)}</strong> · Friendly (${f.home ? "H" : "A"}) vs <strong>${esc(f.opponent)}</strong> (${esc(info)})</li>`;
+      const upItems = upcoming.map((u) => `
+        <li>
+          <span class="fixture-date">${esc(u.date)}</span>
+          <span class="fixture-ha">${u.home ? "Home" : "Away"}</span>
+          <span>vs <strong>${esc(u.opponent)}</strong></span>
+        </li>
+      `);
+      const frItems = friendlies.slice(0, 5).map((f) => {
+        const info = f.opponentAvgOVR != null
+          ? `avg OVR ${f.opponentAvgOVR}`
+          : (f.opponentRep != null ? `rep ${Math.round(f.opponentRep)}` : "friendly");
+        return `
+          <li>
+            <span class="fixture-date">${esc(f.date)}</span>
+            <span class="fixture-ha">${f.home ? "Home" : "Away"}</span>
+            <span>Friendly vs <strong>${esc(f.opponent)}</strong> <span class="t-muted">(${esc(info)})</span></span>
+          </li>
+        `;
       });
 
+      const hasFixtures = upItems.length || frItems.length;
+
       $('[data-el="season-grid"]').innerHTML = `
-        <div class="card"><h3>League Table Snapshot ${badge(club.leagueName || "", "b-muted")}</h3>${tableHtml}</div>
-        <div class="card">
-          <h3>Recent Results</h3>
+        <div>
+          <div class="col-head sub">
+            <h3>League Table</h3>
+            <span class="card-meta">${esc(club.leagueName || "")}</span>
+          </div>
+          ${tableHtml}
+        </div>
+        <div>
+          <div class="col-head sub"><h3>Recent Results</h3></div>
           ${resHtml}
-          <div class="inst-divider"></div>
-          <h3>Upcoming Fixtures &amp; Pre-Season</h3>
-          ${(upItems.length || frItems.length) ? `<ul class="clean">${upItems.join("")}${frItems.join("")}</ul>` : '<p class="empty-state">No upcoming fixtures scheduled.</p>'}
+          ${hasFixtures ? `
+            <div class="sub-band">Upcoming Fixtures</div>
+            <ul class="fixture-list">${upItems.join("")}${frItems.join("")}</ul>
+          ` : ""}
         </div>
       `;
     })();
 
-    // 5. Tactical Pitch & Side Panel
-    (function renderTactics() {
-      $('[data-el="pitch-title"]').innerHTML = `Starting XI &mdash; ${esc(tactics.formation || "Lineup")} ${badge(`XI Avg ${xiAvg}`, "b-green")}`;
-      const lineup = tactics.lineup || [];
-      const pitch = $('[data-el="pitch"]');
-      const defaultCoords = {
-        GK: [50, 90],
-        LB: [14, 72], LWB: [13, 62], CB: [50, 74], RB: [86, 72], RWB: [87, 62],
-        DM: [50, 58], LM: [15, 45], CM: [50, 45], RM: [85, 45],
-        CAM: [50, 31], LW: [18, 22], RW: [82, 22], ST: [50, 14],
-      };
-      const slotCounts = {};
-      lineup.forEach(p => { const s = p.slot || "CM"; slotCounts[s] = (slotCounts[s] || 0) + 1; });
-      const slotSeen = {};
+    // 6. Sortable & Filterable Squad Ledger (URL-synced, capped at 12)
+    const expiringSet = new Set((DIGEST.expiringContracts || []).map((p) => p.id || p.name));
+    const urlState = readUrlState();
+    const validFilters = new Set(["all", "expiring", "highpot", "sell", "youth"]);
+    const validSorts = new Set(["name", "role", "age", "rating", "potential", "energy", "morale", "wageYearly", "value", "contractEnd"]);
+    let currentFilter = validFilters.has(urlState.filter) ? urlState.filter : "all";
+    let currentSearch = urlState.q || "";
+    let sortKey = validSorts.has(urlState.sort) ? urlState.sort : "rating";
+    let sortDir = urlState.dir;
+    let showAllSquad = false;
+    const SQUAD_LIMIT = 12;
 
-      lineup.forEach(p => {
-        const s = p.slot || "CM";
-        const idx = slotSeen[s] || 0;
-        slotSeen[s] = idx + 1;
-        const total = slotCounts[s] || 1;
-        let x, y;
-        if (typeof p.slotX === "number" && typeof p.slotY === "number") {
-          x = p.slotX <= 1 ? p.slotX * 100 : p.slotX;
-          y = p.slotY <= 1 ? p.slotY * 100 : p.slotY;
-          x = Math.max(10, Math.min(90, x));
-          y = Math.max(10, Math.min(91, y));
-        } else {
-          const base = defaultCoords[s] || [50, 50];
-          y = base[1];
-          if (total === 1) {
-            x = base[0];
-          } else {
-            const span = total === 2 ? 30 : 48;
-            x = 50 - span / 2 + (span / (total - 1)) * idx;
-          }
-        }
-        const classes = ["p-token"];
-        if (!p.isNaturalFit) classes.push("oop");
-        else if ((p.rating || 0) >= xiAvg + 5) classes.push("elite");
-        if (p.isFatigued) classes.push("tired");
-        const el = document.createElement("div");
-        el.className = classes.join(" ");
-        el.style.left = x + "%";
-        el.style.top = y + "%";
-        const subParts = [p.slot || p.naturalRole || "?"];
-        if (p.energy != null && p.energy < 85) subParts.push(`${p.energy}%`);
-        if (!p.isNaturalFit) subParts.push("OOP");
-        el.innerHTML = `
-          <div class="p-dot">${esc(p.rating != null ? p.rating : "?")}</div>
-          <div class="p-name" title="${esc(p.playerName)} (${esc(p.slotInstruction || p.naturalRole || "")})">${esc(p.playerName)}</div>
-          <div class="p-sub">${esc(subParts.join(" · "))}</div>
-        `;
-        pitch.appendChild(el);
-      });
-
-      const styleItems = [
-        ["Formation", tactics.formation],
-        ["Mentality", tactics.mentality],
-        ["Tempo / Pressing", [tactics.tempo, tactics.pressing].filter(Boolean).join(" / ")],
-        ["Build-Up / Attack", [tactics.buildUp, tactics.attackPlan].filter(Boolean).join(" / ")],
-        ["Defensive Line / Aggression", [tactics.line, tactics.aggression].filter(Boolean).join(" / ")],
-        ["Captain", tactics.captain],
-      ].filter(pair => pair[1]);
-
-      const tacFlags = tactics.tacticalFlags || [];
-      const bench = tactics.bench || [];
-      $('[data-el="tactics-side"]').innerHTML = `
-        <h3>System &amp; Instructions</h3>
-        <ul class="clean">
-          ${styleItems.map(([k, v]) => `<li><strong>${esc(k)}:</strong> ${esc(v)}</li>`).join("") || "<li>No tactical instructions recorded.</li>"}
-        </ul>
-        <div class="inst-divider"></div>
-        <h3>Tactical Flags ${badge(String(tacFlags.length), tacFlags.length ? "b-amber" : "b-green")}</h3>
-        ${tacFlags.length ? `<ul class="clean flags-list">${tacFlags.map(f => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state">All starters are natural fits with healthy energy.</p>'}
-        <div class="inst-divider"></div>
-        <h3>Bench (${bench.length})</h3>
-        <p style="font-size:12.5px;color:var(--text-muted)">${esc(bench.join(", ") || "None listed")}</p>
-      `;
-    })();
-
-    // 6. Sortable & Filterable Squad Table
-    const expiringSet = new Set((DIGEST.expiringContracts || []).map(p => p.id || p.name));
-    let currentFilter = "all";
-    let currentSearch = "";
-    let sortKey = "rating";
-    let sortDir = -1;
+    const searchInput = $('[data-el="squad-search"]');
+    searchInput.value = currentSearch;
+    $$('[data-el="squad-filters"] .btn').forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === currentFilter);
+    });
 
     function updateSortHeaders() {
       $$("th.sortable").forEach((th) => {
@@ -523,16 +659,18 @@
     }
 
     function renderSquad() {
-      const rows = (DIGEST.squad || []).filter(p => {
+      const searchLower = currentSearch.trim().toLowerCase();
+      const allSquad = DIGEST.squad || [];
+      const rows = allSquad.filter((p) => {
         const isExp = expiringSet.has(p.id || p.name);
         const gap = (p.potential || 0) - (p.rating || 0);
         if (currentFilter === "expiring" && !isExp) return false;
         if (currentFilter === "highpot" && gap < 5) return false;
         if (currentFilter === "sell" && !p.isUnhappyOrListed) return false;
         if (currentFilter === "youth" && (p.age == null || p.age > 21)) return false;
-        if (currentSearch) {
+        if (searchLower) {
           const hay = `${p.name} ${p.role} ${(p.altRoles || []).join(" ")}`.toLowerCase();
-          if (!hay.includes(currentSearch)) return false;
+          if (!hay.includes(searchLower)) return false;
         }
         return true;
       });
@@ -547,130 +685,223 @@
       });
 
       updateSortHeaders();
+      $('[data-el="squad-count-note"]').textContent = `${rows.length} of ${allSquad.length} players`;
+
+      const shouldCap = !showAllSquad && currentFilter === "all" && !searchLower && rows.length > SQUAD_LIMIT;
+      const visibleRows = shouldCap ? rows.slice(0, SQUAD_LIMIT) : rows;
 
       const tbody = $('[data-el="squad-tbody"]');
-      tbody.innerHTML = rows.map(p => {
-        const tags = [];
-        if (expiringSet.has(p.id || p.name)) tags.push(badge("Expiring", "b-amber"));
-        if (p.unsettled || p.transferRequest) tags.push(badge("Unhappy", "b-red"));
-        if (p.isTransferListed) tags.push(badge("Listed", "b-red"));
-        if (p.injuredWeeks > 0) tags.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
-        if (p.individualGoal) tags.push(badge(`Focus: ${p.individualGoal.group || "active"}`, "b-purple"));
-        const rowCls = p.isUnhappyOrListed ? "row-sell" : ((p.potential || 0) - (p.rating || 0) >= 8 ? "row-gold" : "");
+      tbody.innerHTML = visibleRows.map((p) => {
+        const statusParts = [];
+        if (expiringSet.has(p.id || p.name)) statusParts.push(badge("Expiring", "b-amber"));
+        if (p.unsettled || p.transferRequest) statusParts.push(badge("Unhappy", "b-red"));
+        if (p.isTransferListed) statusParts.push(badge("Listed", "b-red"));
+        if (p.injuredWeeks > 0) statusParts.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
+        if (p.individualGoal) {
+          statusParts.push(`<span class="t-muted" style="font-size:12px">Focus: ${esc(p.individualGoal.group || "active")}</span>`);
+        }
         const energyTxt = p.energy != null ? `${p.energy}%` : "—";
         const energyCls = p.energy != null && p.energy < 82 ? "energy-low" : "";
         return `
-          <tr class="${rowCls}">
-            <td><strong>${esc(p.name)}</strong>${p.foot ? ` <span style="color:var(--text-dim);font-size:11px">(${esc(p.foot)})</span>` : ""}</td>
-            <td><span class="role-pill ${roleClass(p.roleGroup)}">${esc(p.role)}</span></td>
+          <tr>
+            <td><strong>${esc(p.name)}</strong>${p.foot ? ` <span class="t-dim" style="font-size:11.5px">${esc(p.foot)}</span>` : ""}</td>
+            <td><span class="role-txt ${roleClass(p.roleGroup)}">${esc(p.role)}</span></td>
             <td>${esc(p.age)}</td>
-            <td><span class="ovr-box ${ovrClass(p.rating, xiAvg)}">${esc(p.rating != null ? p.rating : "—")}</span></td>
+            <td><span class="ovr-num ${ovrClass(p.rating, xiAvg)}">${esc(p.rating != null ? p.rating : "—")}</span></td>
             <td>${esc(p.potential != null ? p.potential : "—")}</td>
             <td class="${energyCls}">${esc(energyTxt)}</td>
             <td>${esc(p.morale)}</td>
             <td>${fmtMoney(p.wageYearly)}</td>
             <td>${fmtMoney(p.value)}</td>
             <td>${esc(p.contractEnd || "—")}</td>
-            <td>${tags.join(" ") || "—"}</td>
+            <td>${statusParts.join(" ") || '<span class="t-dim">—</span>'}</td>
           </tr>
         `;
       }).join("") || '<tr><td colspan="11" class="empty-state" style="text-align:center">No players match the current filter.</td></tr>';
+
+      const moreHost = $('[data-el="squad-more"]');
+      if (currentFilter === "all" && !searchLower && rows.length > SQUAD_LIMIT) {
+        moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-squad">${
+          showAllSquad ? "Show fewer players" : `Show all ${rows.length} players`
+        }</button>`;
+        moreHost.querySelector('[data-el="toggle-squad"]').addEventListener("click", () => {
+          showAllSquad = !showAllSquad;
+          renderSquad();
+        });
+      } else {
+        moreHost.innerHTML = "";
+      }
     }
     renderSquad();
 
-    $$('[data-el="squad-filters"] .btn').forEach(btn => {
+    $$('[data-el="squad-filters"] .btn').forEach((btn) => {
       btn.addEventListener("click", () => {
-        $$('[data-el="squad-filters"] .btn').forEach(b => b.classList.remove("active"));
+        $$('[data-el="squad-filters"] .btn').forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         currentFilter = btn.dataset.filter;
+        writeUrlState({ filter: currentFilter, q: currentSearch, sort: sortKey, dir: sortDir });
         renderSquad();
       });
     });
-    $('[data-el="squad-search"]').addEventListener("input", (e) => {
-      currentSearch = e.target.value.trim().toLowerCase();
+    searchInput.addEventListener("input", (e) => {
+      currentSearch = e.target.value;
+      writeUrlState({ filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
       renderSquad();
     });
-    $$("th.sortable").forEach(th => {
+    $$("th.sortable").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.dataset.sort;
         if (sortKey === key) sortDir *= -1;
         else { sortKey = key; sortDir = (key === "name" || key === "role" || key === "contractEnd") ? 1 : -1; }
+        writeUrlState({ filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
         renderSquad();
       });
     });
 
+    function bindExpandableTable(hostEl, rows, limit, renderRow, emptyText) {
+      let expanded = false;
+      function draw() {
+        if (!rows.length) {
+          hostEl.innerHTML = `<p class="empty-state">${esc(emptyText)}</p>`;
+          return;
+        }
+        const visible = expanded ? rows : rows.slice(0, limit);
+        const hiddenCount = rows.length - visible.length;
+        const tbodyEl = hostEl.querySelector("tbody");
+        if (tbodyEl) tbodyEl.innerHTML = visible.map(renderRow).join("");
+        const toggleWrap = hostEl.querySelector('[data-el="more-slot"]');
+        if (toggleWrap) {
+          if (rows.length > limit) {
+            toggleWrap.innerHTML = `<button type="button" class="btn-link">${
+              expanded ? "Show fewer" : `Show ${hiddenCount} more`
+            }</button>`;
+            toggleWrap.querySelector("button").addEventListener("click", () => {
+              expanded = !expanded;
+              draw();
+            });
+          } else {
+            toggleWrap.innerHTML = "";
+          }
+        }
+      }
+      draw();
+    }
+
     // 7. Growth & Youth
     (function renderGrowth() {
       const devFlags = growth.flags || [];
-      const topDev = (growth.players || []).filter(p => (p.potGap || 0) >= 3).slice(0, 10);
+      const topDev = (growth.players || []).filter((p) => (p.potGap || 0) >= 3);
       const youth = DIGEST.youth || {};
       const youthRows = []
-        .concat((youth.intakeBoys || []).map(y => ({ ...y, src: "Intake" })))
-        .concat((youth.academyBoys || []).slice(0, 8).map(y => ({ ...y, src: "Academy" })))
-        .concat((youth.topReserveProspects || []).slice(0, 8).map(y => ({ ...y, src: "Reserve" })))
-        .concat((youth.topAcademyProspects || []).slice(0, 6).map(y => ({ ...y, src: "U19" })));
+        .concat((youth.intakeBoys || []).map((y) => ({ ...y, src: "Intake" })))
+        .concat((youth.academyBoys || []).map((y) => ({ ...y, src: "Academy" })))
+        .concat((youth.topReserveProspects || []).map((y) => ({ ...y, src: "Reserve" })))
+        .concat((youth.topAcademyProspects || []).map((y) => ({ ...y, src: "U19" })));
 
-      $('[data-el="growth-grid"]').innerHTML = `
-        <div class="card">
-          <h3>Development Alerts ${badge(`${growth.activeFocusCount || 0} focuses active`, "b-purple")}</h3>
-          ${devFlags.length ? `<ul class="clean flags-list" style="margin-bottom:14px">${devFlags.map(f => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state">No development flags triggered.</p>'}
-          <div class="inst-divider"></div>
-          <h3>Top First-Team Growth Upside</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Player</th><th>Age</th><th>OVR/POT</th><th>Gap</th><th>Mins</th><th>Focus</th></tr></thead>
-            <tbody>
-              ${topDev.map(p => `<tr>
-                <td><strong>${esc(p.name)}</strong></td>
-                <td>${esc(p.age)}</td>
-                <td>${esc(p.rating)} / ${esc(p.potential)}</td>
-                <td>${badge("+" + p.potGap, p.isHighUpside ? "b-gold" : "b-green")}</td>
-                <td>${esc(p.seasonMinutes)}</td>
-                <td>${p.goal ? badge(p.goal.group || "Active", "b-purple") : "—"}</td>
-              </tr>`).join("") || '<tr><td colspan="6" class="empty-state">No high-gap players found.</td></tr>'}
-            </tbody>
-          </table></div>
+      const grid = $('[data-el="growth-grid"]');
+      grid.innerHTML = `
+        <div>
+          <div class="col-head sub">
+            <h3>Development Alerts &amp; Upside</h3>
+            <span class="card-meta">${growth.activeFocusCount || 0} active focus${(growth.activeFocusCount || 0) === 1 ? "" : "es"}</span>
+          </div>
+          <div class="ledger-box">
+            ${devFlags.length ? `<div class="flag-inline"><ul class="flag-list">${devFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
+            <div data-el="dev-table-host">
+              ${topDev.length ? `
+                <div class="table-scroll"><table>
+                  <thead><tr><th>Player</th><th>Age</th><th>OVR / POT</th><th>Gap</th><th>Mins</th><th>Focus</th></tr></thead>
+                  <tbody></tbody>
+                </table></div>
+                <div data-el="more-slot"></div>
+              ` : '<p class="empty-state">No high-gap players found.</p>'}
+            </div>
+          </div>
         </div>
-        <div class="card">
-          <h3>Youth Intake, Academy &amp; Reserves</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Prospect</th><th>Pool</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th></tr></thead>
-            <tbody>
-              ${youthRows.slice(0, 14).map(y => `<tr>
-                <td><strong>${esc(y.name)}</strong></td>
-                <td>${badge(y.src, y.src === "Intake" ? "b-gold" : (y.src === "Academy" ? "b-purple" : "b-blue"))}</td>
-                <td><span class="role-pill ${roleClass(y.roleGroup)}">${esc(y.role)}</span></td>
-                <td>${esc(y.age != null ? y.age : "—")}</td>
-                <td>${esc(y.rating != null ? y.rating : "—")}</td>
-                <td>${esc(y.potential != null ? y.potential : "Masked")}</td>
-              </tr>`).join("") || '<tr><td colspan="6" class="empty-state">No youth or reserve prospects listed.</td></tr>'}
-            </tbody>
-          </table></div>
+        <div>
+          <div class="col-head sub"><h3>Youth Intake &amp; Reserves</h3></div>
+          <div class="ledger-box" data-el="youth-table-host">
+            ${youthRows.length ? `
+              <div class="table-scroll"><table>
+                <thead><tr><th>Prospect</th><th>Pool</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            ` : '<p class="empty-state">No youth or reserve prospects listed.</p>'}
+          </div>
         </div>
       `;
+
+      if (topDev.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="dev-table-host"]'),
+          topDev,
+          8,
+          (p) => `<tr>
+            <td><strong>${esc(p.name)}</strong></td>
+            <td>${esc(p.age)}</td>
+            <td>${esc(p.rating)} / ${esc(p.potential)}</td>
+            <td class="${p.isHighUpside ? "t-gold" : "t-good"}"><strong>+${esc(p.potGap)}</strong></td>
+            <td>${esc(p.seasonMinutes)}</td>
+            <td>${p.goal ? esc(p.goal.group || "Active") : '<span class="t-dim">—</span>'}</td>
+          </tr>`,
+          "No high-gap players found."
+        );
+      }
+
+      if (youthRows.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="youth-table-host"]'),
+          youthRows,
+          8,
+          (y) => `<tr>
+            <td><strong>${esc(y.name)}</strong></td>
+            <td class="t-muted">${esc(y.src)}</td>
+            <td><span class="role-txt ${roleClass(y.roleGroup)}">${esc(y.role)}</span></td>
+            <td>${esc(y.age != null ? y.age : "—")}</td>
+            <td>${esc(y.rating != null ? y.rating : "—")}</td>
+            <td>${esc(y.potential != null ? y.potential : "Masked")}</td>
+          </tr>`,
+          "No youth or reserve prospects listed."
+        );
+      }
     })();
 
     // 8. Economy & Stadium
     (function renderEconomy() {
       const att = finances.lastSeasonAttendance || {};
       const econFlags = finances.economyFlags || [];
-      const sponsorName = finances.activeSponsor ? (finances.activeSponsor.name || finances.activeSponsor.sponsor || JSON.stringify(finances.activeSponsor)) : "None";
+      const sponsorName = finances.activeSponsor
+        ? (finances.activeSponsor.name || finances.activeSponsor.sponsor || JSON.stringify(finances.activeSponsor))
+        : "None";
       const attSeasonTxt = att.season ? ` (${att.season})` : "";
+      const rows = [
+        ["Est. annual revenue", fmtMoney(finances.estAnnualRevenue)],
+        ["Bank loan", fmtMoney(finances.bankLoan || 0)],
+        ["Instalments owed", fmtMoney(finances.owedTotal || 0)],
+        ["Stadium", `${finances.stadiumName || "Stadium"} (${(finances.stadiumCapacity || 0).toLocaleString("en-US")} seats)`],
+        [`Average fill${attSeasonTxt}`, att.avgFillPct != null ? `${att.avgFillPct}%` : "n/a"],
+        ["Ticket price", finances.ticketPrice != null ? `${finances.ticketPrice} €` : "—"],
+        ["Main sponsor", sponsorName],
+      ];
+
       $('[data-el="economy-grid"]').innerHTML = `
-        <div class="card">
-          <h3>Financial Snapshot</h3>
-          <ul class="clean">
-            <li><strong>Cash Balance:</strong> ${fmtMoney(finances.cash)}</li>
-            <li><strong>Transfer Budget:</strong> ${fmtMoney(finances.transferBudget)}</li>
-            <li><strong>Annual Wage Bill:</strong> ${fmtMoney(finances.wageBillYearly)} (${finances.wageToRevenuePct != null ? finances.wageToRevenuePct + "% of est. revenue" : "n/a"})</li>
-            <li><strong>Est. Annual Revenue:</strong> ${fmtMoney(finances.estAnnualRevenue)}</li>
-            <li><strong>Bank Loan / Payables:</strong> ${fmtMoney(finances.bankLoan || 0)} loan · ${fmtMoney(finances.owedTotal || 0)} instalments owed</li>
-            <li><strong>Stadium:</strong> ${esc(finances.stadiumName || "Stadium")} (${(finances.stadiumCapacity || 0).toLocaleString("en-US")} cap · Avg fill${esc(attSeasonTxt)} ${att.avgFillPct != null ? att.avgFillPct + "%" : "n/a"} · Ticket ${esc(finances.ticketPrice != null ? finances.ticketPrice + " €" : "—")})</li>
-            <li><strong>Main Sponsor:</strong> ${esc(sponsorName)}</li>
-          </ul>
+        <div>
+          <div class="col-head sub"><h3>Stadium &amp; Revenue</h3></div>
+          <dl class="kv-list">
+            ${rows.map(([k, v]) => `<div class="kv-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}
+          </dl>
         </div>
-        <div class="card">
-          <h3>Economy Flags ${badge(String(econFlags.length), econFlags.length ? "b-red" : "b-green")}</h3>
-          ${econFlags.length ? `<ul class="clean flags-list">${econFlags.map(f => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state">Finances, wage ratio, and stadium pricing look healthy.</p>'}
+        <div>
+          <div class="col-head sub">
+            <h3>Economy Flags</h3>
+            ${econFlags.length ? badge(String(econFlags.length), "b-red") : '<span class="card-meta">None</span>'}
+          </div>
+          <div class="flag-box">
+            ${econFlags.length
+              ? `<ul class="flag-list">${econFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
+              : '<p class="empty-state">Finances, wage ratio, and stadium pricing look healthy.</p>'}
+          </div>
         </div>
       `;
     })();
@@ -683,75 +914,126 @@
       const sells = market.sellCandidates || [];
       const freeAgents = DIGEST.freeAgentHighlights || [];
 
-      $('[data-el="market-grid"]').innerHTML = `
-        <div class="card">
-          <h3>Positional Depth Audit ${badge(`${depth.length} roles`, "b-muted")}</h3>
-          ${needs.length ? `<ul class="clean flags-list" style="margin-bottom:14px">${needs.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : '<p class="empty-state">No major positional holes flagged.</p>'}
-          <div class="table-wrap"><table>
-            <thead><tr><th>Role</th><th>Depth</th><th>Starter</th><th>Best OVR</th><th>2nd OVR</th></tr></thead>
-            <tbody>
-              ${depth.map(d => `<tr>
-                <td><span class="role-pill ${roleClass(d.roleGroup)}">${esc(d.role)}</span></td>
-                <td>${badge(String(d.count), d.count < 2 ? "b-amber" : "b-muted")}</td>
-                <td><strong>${esc(d.bestName)}</strong></td>
-                <td><span class="ovr-box ${ovrClass(d.best, xiAvg)}">${esc(d.best != null ? d.best : "—")}</span></td>
-                <td>${esc(d.second != null ? d.second : "—")}</td>
-              </tr>`).join("") || '<tr><td colspan="5" class="empty-state">No squad depth data.</td></tr>'}
-            </tbody>
-          </table></div>
+      const grid = $('[data-el="market-grid"]');
+      grid.innerHTML = `
+        <div>
+          <div class="col-head sub"><h3>Positional Depth Audit</h3></div>
+          <div class="ledger-box">
+            ${needs.length ? `<div class="flag-inline"><ul class="flag-list">${needs.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
+            <div class="table-scroll"><table>
+              <thead><tr><th>Role</th><th>Depth</th><th>Starter</th><th>Best OVR</th><th>2nd OVR</th></tr></thead>
+              <tbody>
+                ${depth.map((d) => `<tr>
+                  <td><span class="role-txt ${roleClass(d.roleGroup)}">${esc(d.role)}</span></td>
+                  <td>${d.count < 2 ? badge(String(d.count), "b-amber", "Thin depth at this position") : esc(d.count)}</td>
+                  <td><strong>${esc(d.bestName)}</strong></td>
+                  <td><span class="ovr-num ${ovrClass(d.best, xiAvg)}">${esc(d.best != null ? d.best : "—")}</span></td>
+                  <td>${esc(d.second != null ? d.second : "—")}</td>
+                </tr>`).join("") || '<tr><td colspan="5" class="empty-state">No squad depth data.</td></tr>'}
+              </tbody>
+            </table></div>
+          </div>
         </div>
 
-        <div class="card">
-          <h3>Priority Contract Renewals ${badge(String(renewals.length), renewals.length ? "b-amber" : "b-green")}</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR/POT</th><th>Wage/yr</th><th>Ends</th></tr></thead>
-            <tbody>
-              ${renewals.slice(0, 10).map(r => `<tr>
-                <td><strong>${esc(r.name)}</strong></td>
-                <td><span class="role-pill ${roleClass(r.roleGroup)}">${esc(r.role)}</span></td>
-                <td>${esc(r.age)}</td>
-                <td>${esc(r.rating)} / ${esc(r.potential)}</td>
-                <td>${fmtMoney(r.wageYearly)}</td>
-                <td>${esc(r.contractEnd || "—")}</td>
-              </tr>`).join("") || '<tr><td colspan="6" class="empty-state">No contracts expiring within 12 months.</td></tr>'}
-            </tbody>
-          </table></div>
+        <div>
+          <div class="col-head sub">
+            <h3>Priority Contract Renewals</h3>
+            ${renewals.length ? badge(`${renewals.length} expiring`, "b-amber") : '<span class="card-meta">None</span>'}
+          </div>
+          <div class="ledger-box" data-el="renewals-host">
+            ${renewals.length ? `
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR / POT</th><th>Wage / yr</th><th>Ends</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            ` : '<p class="empty-state">No contracts expiring within 12 months.</p>'}
+          </div>
         </div>
 
-        <div class="card">
-          <h3>Sell / Offload Candidates ${badge(String(sells.length), sells.length ? "b-red" : "b-green")}</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>Wage/yr</th><th>Reason</th></tr></thead>
-            <tbody>
-              ${sells.slice(0, 10).map(s => `<tr class="row-sell">
-                <td><strong>${esc(s.name)}</strong></td>
-                <td><span class="role-pill ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
-                <td>${esc(s.age)}</td>
-                <td>${esc(s.rating)}</td>
-                <td>${fmtMoney(s.wageYearly)}</td>
-                <td>${esc(s.reason)}</td>
-              </tr>`).join("") || '<tr><td colspan="6" class="empty-state">No surplus or unhappy players flagged.</td></tr>'}
-            </tbody>
-          </table></div>
+        <div>
+          <div class="col-head sub">
+            <h3>Sell / Offload Candidates</h3>
+            ${sells.length ? badge(`${sells.length} flagged`, "b-red") : '<span class="card-meta">None</span>'}
+          </div>
+          <div class="ledger-box" data-el="sells-host">
+            ${sells.length ? `
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>Wage / yr</th><th>Reason</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            ` : '<p class="empty-state">No surplus or unhappy players flagged.</p>'}
+          </div>
         </div>
 
-        <div class="card">
-          <h3>Scouted Free Agents ${badge(String(freeAgents.length), "b-blue")}</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th><th>Est. Wage</th></tr></thead>
-            <tbody>
-              ${freeAgents.slice(0, 12).map(f => `<tr>
-                <td><strong>${esc(f.name)}</strong></td>
-                <td><span class="role-pill ${roleClass(f.roleGroup)}">${esc(f.role)}</span></td>
-                <td>${esc(f.age)}</td>
-                <td>${esc(f.rating != null ? f.rating : "—")}</td>
-                <td>${esc(f.potential != null ? f.potential : "—")}</td>
-                <td>${fmtMoney(f.wageYearly)}</td>
-              </tr>`).join("") || '<tr><td colspan="6" class="empty-state">No scouted free agents in digest (spoiler-free mode hides unscouted players).</td></tr>'}
-            </tbody>
-          </table></div>
+        <div>
+          <div class="col-head sub">
+            <h3>Scouted Free Agents</h3>
+            <span class="card-meta">${freeAgents.length} scouted</span>
+          </div>
+          <div class="ledger-box" data-el="fa-host">
+            ${freeAgents.length ? `
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th><th>Est. wage</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            ` : '<p class="empty-state">No scouted free agents available. Unscouted players remain hidden.</p>'}
+          </div>
         </div>
       `;
+
+      if (renewals.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="renewals-host"]'),
+          renewals,
+          6,
+          (r) => `<tr>
+            <td><strong>${esc(r.name)}</strong></td>
+            <td><span class="role-txt ${roleClass(r.roleGroup)}">${esc(r.role)}</span></td>
+            <td>${esc(r.age)}</td>
+            <td>${esc(r.rating)} / ${esc(r.potential)}</td>
+            <td>${fmtMoney(r.wageYearly)}</td>
+            <td>${esc(r.contractEnd || "—")}</td>
+          </tr>`,
+          "No contracts expiring within 12 months."
+        );
+      }
+
+      if (sells.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="sells-host"]'),
+          sells,
+          6,
+          (s) => `<tr>
+            <td><strong>${esc(s.name)}</strong></td>
+            <td><span class="role-txt ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
+            <td>${esc(s.age)}</td>
+            <td>${esc(s.rating)}</td>
+            <td>${fmtMoney(s.wageYearly)}</td>
+            <td>${esc(s.reason)}</td>
+          </tr>`,
+          "No surplus or unhappy players flagged."
+        );
+      }
+
+      if (freeAgents.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="fa-host"]'),
+          freeAgents,
+          8,
+          (f) => `<tr>
+            <td><strong>${esc(f.name)}</strong></td>
+            <td><span class="role-txt ${roleClass(f.roleGroup)}">${esc(f.role)}</span></td>
+            <td>${esc(f.age)}</td>
+            <td>${esc(f.rating != null ? f.rating : "—")}</td>
+            <td>${esc(f.potential != null ? f.potential : "—")}</td>
+            <td>${fmtMoney(f.wageYearly)}</td>
+          </tr>`,
+          "No scouted free agents available."
+        );
+      }
     })();
   }
 

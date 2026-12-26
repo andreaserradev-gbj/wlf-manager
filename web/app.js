@@ -4,24 +4,23 @@
   const OS_PATHS = {
     windows: {
       path: "%APPDATA%\\World League Football\\cloud\\career.wlf",
-      note: "Paste into the File Explorer address bar or file dialog. Live in-game snapshots also live under %APPDATA%\\World League Football\\IndexedDB\\wlf_game_0.indexeddb.blob\\1\\.",
+      note: "Paste into File Explorer or the file dialog. Live snapshots also live in IndexedDB\\wlf_game_0.indexeddb.blob\\1\\.",
     },
     macos: {
       path: "~/Library/Application Support/World League Football/cloud/career.wlf",
-      note: "In Finder or the file picker, press Cmd+Shift+G and paste this path. Live IndexedDB snapshots are inside IndexedDB/wlf_game_0.indexeddb.blob/1/.",
+      note: "Press Cmd+Shift+G in Finder or the file picker and paste this path. Live snapshots are in IndexedDB/wlf_game_0.indexeddb.blob/1/.",
     },
     "linux-proton": {
       path: "~/.local/share/Steam/steamapps/compatdata/5484940/pfx/drive_c/users/steamuser/AppData/Roaming/World League Football/cloud/career.wlf",
-      note: "Also check ~/.steam/steam/ or Flatpak Steam (~/.var/app/com.valvesoftware.Steam/.local/share/Steam/) if you use a custom Steam root.",
+      note: "Check ~/.steam/steam/ or ~/.var/app/com.valvesoftware.Steam/.local/share/Steam/ if you use Flatpak or a custom Steam root.",
     },
     "linux-native": {
       path: "~/.config/World League Football/cloud/career.wlf",
-      note: "For native Linux builds. Live IndexedDB snapshots are under IndexedDB/wlf_game_0.indexeddb.blob/1/.",
+      note: "Live snapshots are under IndexedDB/wlf_game_0.indexeddb.blob/1/.",
     },
   };
 
   const utilityBar = document.getElementById("utility-bar");
-  const utilityClub = document.getElementById("utility-club");
   const utilityFile = document.getElementById("utility-file");
   const redactToggle = document.getElementById("redact-toggle");
   const btnDownloadDigest = document.getElementById("btn-download-digest");
@@ -38,18 +37,16 @@
   const fileInput = document.getElementById("file-input");
   const btnChooseFile = document.getElementById("btn-choose-file");
   const btnTryDemo = document.getElementById("btn-try-demo");
-  const btnHeaderDemo = document.getElementById("btn-header-demo");
   const dashboardRoot = document.getElementById("dashboard-root");
   const dropOverlay = document.getElementById("drop-overlay");
 
   const osTabs = document.getElementById("os-tabs");
-  const osPill = document.getElementById("os-pill");
   const osPathText = document.getElementById("os-path-text");
   const osPathNote = document.getElementById("os-path-note");
   const btnCopyPath = document.getElementById("btn-copy-path");
   const copyPathLabel = document.getElementById("copy-path-label");
 
-  let activeOs = detectOs();
+  let activeOs = readInitialOs();
   let currentLoaded = null; // { isDigest, root, digest, sourceKind, fileName }
   let currentDigest = null;
   let dragDepth = 0;
@@ -65,6 +62,24 @@
     if (plat.includes("mac")) return "macos";
     if (plat.includes("linux")) return "linux-proton";
     return "windows";
+  }
+
+  function readInitialOs() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get("os");
+      if (fromUrl && OS_PATHS[fromUrl]) return fromUrl;
+    } catch (_) {}
+    return detectOs();
+  }
+
+  function syncUrlParam(key, value) {
+    try {
+      const url = new URL(window.location.href);
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch (_) {}
   }
 
   function showLoading(message) {
@@ -92,42 +107,22 @@
     if (!document.body.classList.contains("has-dashboard")) return;
     const h = utilityBar.getBoundingClientRect().height;
     if (h > 0) {
-      document.body.style.setProperty("--nav-top", `${Math.ceil(h) + 8}px`);
+      document.body.style.setProperty("--nav-top", `${Math.ceil(h)}px`);
     }
   }
 
-  function positionOsPill() {
-    if (!osPill || !osTabs) return;
-    const activeBtn = osTabs.querySelector(".os-tab.active");
-    if (!activeBtn) return;
-    const trackRect = osTabs.getBoundingClientRect();
-    const btnRect = activeBtn.getBoundingClientRect();
-    if (btnRect.width <= 0) return;
-    osPill.style.width = `${btnRect.width}px`;
-    osPill.style.transform = `translateX(${btnRect.left - trackRect.left}px)`;
-  }
-
-  function selectOsTab(osKey, animate) {
+  function selectOsTab(osKey, persistUrl) {
     activeOs = OS_PATHS[osKey] ? osKey : "windows";
     const info = OS_PATHS[activeOs];
-    if (animate) {
-      osPathText.classList.add("is-fading");
-      setTimeout(() => {
-        osPathText.textContent = info.path;
-        osPathText.title = info.path;
-        osPathText.classList.remove("is-fading");
-      }, 120);
-    } else {
-      osPathText.textContent = info.path;
-      osPathText.title = info.path;
-    }
+    osPathText.textContent = info.path;
+    osPathText.title = info.path;
     osPathNote.textContent = info.note;
     osTabs.querySelectorAll("[data-os]").forEach((btn) => {
       const isActive = btn.dataset.os === activeOs;
       btn.classList.toggle("active", isActive);
       btn.setAttribute("aria-selected", isActive ? "true" : "false");
     });
-    requestAnimationFrame(positionOsPill);
+    if (persistUrl) syncUrlParam("os", activeOs);
   }
 
   async function copyActivePath() {
@@ -148,14 +143,14 @@
       }
       const labelEl = copyPathLabel || btnCopyPath;
       const prev = labelEl.textContent;
-      labelEl.textContent = "Copied!";
+      labelEl.textContent = "Copied";
       btnCopyPath.classList.add("active");
       setTimeout(() => {
         labelEl.textContent = prev;
         btnCopyPath.classList.remove("active");
       }, 1500);
     } catch (_) {
-      showError("Clipboard copy was blocked by your browser — please select and copy the path manually.");
+      showError("Clipboard copy was blocked by your browser — select and copy the path manually.");
     }
   }
 
@@ -178,10 +173,9 @@
     currentDigest = digest;
     const clubName = (digest.club && digest.club.name) || "World League Football Club";
     const seasonYear = digest.club && digest.club.seasonYear;
-    document.title = `${clubName}${seasonYear ? ` — Season ${seasonYear}` : ""} · WLF Manager`;
+    document.title = `${clubName}${seasonYear ? ` — Season ${seasonYear}` : ""} — WLF Manager`;
 
-    utilityClub.textContent = clubName;
-    utilityFile.textContent = currentLoaded.fileName ? `(${currentLoaded.fileName})` : "";
+    utilityFile.textContent = currentLoaded.fileName || "";
 
     landingView.hidden = true;
     utilityBar.hidden = false;
@@ -189,7 +183,7 @@
     document.body.classList.add("has-dashboard");
 
     window.renderWlfDashboard(digest, dashboardRoot, {
-      footerNote: "100% local in your browser · Unofficial fan tool",
+      footerNote: "Processed locally in your browser",
     });
 
     syncNavTopOffset();
@@ -212,7 +206,12 @@
       clearError();
       renderCurrentSave();
       hideLoading();
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      const target = window.location.hash && document.getElementById(window.location.hash.slice(1));
+      if (target) {
+        target.scrollIntoView({ behavior: "instant" });
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     } catch (err) {
       showError(err && err.message ? err.message : String(err));
     }
@@ -229,7 +228,7 @@
   }
 
   async function loadDemoSave() {
-    showLoading("Loading anonymized demo save...");
+    showLoading("Loading demo save...");
     try {
       const resp = await fetch("./demo-save.json", { cache: "no-cache" });
       if (!resp.ok) {
@@ -237,6 +236,7 @@
       }
       const buf = await resp.arrayBuffer();
       await loadFromBuffer(buf, "demo-save.json", Date.now());
+      syncUrlParam("demo", "1");
     } catch (err) {
       showError(err && err.message ? err.message : "Could not load demo save.");
     }
@@ -270,10 +270,14 @@
     landingView.hidden = false;
     document.body.classList.remove("has-dashboard");
     document.body.style.removeProperty("--nav-top");
-    document.title = "WLF Manager — Season Command Center";
+    document.title = "WLF Manager";
     fileInput.value = "";
     clearError();
-    requestAnimationFrame(positionOsPill);
+    syncUrlParam("demo", null);
+    syncUrlParam("filter", null);
+    syncUrlParam("q", null);
+    syncUrlParam("sort", null);
+    syncUrlParam("dir", null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -292,9 +296,6 @@
     e.stopPropagation();
     loadDemoSave();
   });
-  if (btnHeaderDemo) {
-    btnHeaderDemo.addEventListener("click", () => loadDemoSave());
-  }
   dropzone.addEventListener("click", () => fileInput.click());
   dropzone.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
@@ -315,7 +316,7 @@
   btnLoadAnother.addEventListener("click", returnToLanding);
   btnDismissError.addEventListener("click", clearError);
 
-  // Drag & drop on dropzone + entire window (supports re-dropping a 2nd save cleanly)
+  // Drag & drop on dropzone + entire window
   window.addEventListener("dragenter", (e) => {
     if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
     e.preventDefault();
@@ -352,16 +353,20 @@
     handleFile(e.dataTransfer.files[0]);
   });
 
-  window.addEventListener("resize", () => {
-    syncNavTopOffset();
-    positionOsPill();
-  });
+  window.addEventListener("resize", syncNavTopOffset);
 
   // Initialize UI
   selectOsTab(activeOs, false);
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("demo") === "1") {
+      loadDemoSave();
+    }
+  } catch (_) {}
+
   if (typeof DecompressionStream === "undefined") {
     showError(
-      "Your browser does not support DecompressionStream (.wlf / IndexedDB decompression). Please upgrade to Chrome/Edge 103+, Firefox 113+, or Safari 16.4+, or drop a plain .json save."
+      "Your browser does not support DecompressionStream (.wlf / IndexedDB decompression). Upgrade to Chrome/Edge 103+, Firefox 113+, or Safari 16.4+, or drop a plain .json save."
     );
   }
 })();
