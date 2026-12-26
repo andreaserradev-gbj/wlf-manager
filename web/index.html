@@ -3,36 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WLF Manager — Season Command Center</title>
+  <title>WLF Manager</title>
   <link rel="stylesheet" href="./assets/dashboard.css" />
   <link rel="stylesheet" href="./app.css" />
 </head>
 <body>
-  <!-- Slim Sticky Utility Bar (shown when a dashboard is loaded) -->
+  <!-- Sticky Utility Bar (shown when a dashboard is loaded) -->
   <header id="utility-bar" class="utility-bar" hidden>
     <div class="utility-bar-inner">
       <div class="util-left">
-        <span class="util-crest" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>
-            <polyline points="9 12 11 14 15 10"/>
+        <span class="util-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.4 12 23C16.6 21.4 20 16.8 20 11.5V5.5L12 2Z" fill="currentColor" />
+            <polyline points="8.5 12.2 11 14.7 15.8 9.6" stroke="#08140d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </span>
-        <strong id="utility-club" class="util-club">WLF Manager</strong>
-        <span id="utility-file" class="util-file"></span>
+        <strong id="utility-club" class="util-brand">WLF Manager</strong>
+        <code id="utility-file" class="util-file"></code>
       </div>
 
       <div class="util-right">
-        <span class="badge-local">
-          <span class="local-dot" aria-hidden="true"></span>
-          Spoiler-Free · Local Only
-        </span>
-
         <label class="redact-toggle" title="Mask manager name and local file path in the dashboard and downloaded digest.json">
           <input type="checkbox" id="redact-toggle" class="switch-input" />
           <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span>Redact Name &amp; Path</span>
+          <span>Redact name &amp; path</span>
         </label>
+
+        <a
+          class="util-link"
+          href="https://github.com/andreaserradev-gbj/wlf-manager/blob/main/prompts/web-llm-prompt.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Copy-paste prompt template to analyze digest.json in ChatGPT, Claude, or Gemini"
+        >Web LLM prompt</a>
+
+        <button type="button" class="util-btn" id="btn-load-another">
+          <span>Open another save</span>
+        </button>
 
         <button type="button" class="util-btn util-btn-primary" id="btn-download-digest">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -41,26 +48,6 @@
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
           <span>Download digest.json</span>
-        </button>
-
-        <a
-          class="util-btn"
-          href="https://github.com/andreaserradev-gbj/wlf-manager/blob/main/prompts/web-llm-prompt.md"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          </svg>
-          <span>Web LLM Prompt</span>
-        </a>
-
-        <button type="button" class="util-btn" id="btn-load-another">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="1 4 1 10 7 10"/>
-            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-          </svg>
-          <span>Load Another Save</span>
         </button>
       </div>
     </div>
@@ -74,253 +61,119 @@
     </div>
     <div id="error-banner" class="status-banner error" role="alert" hidden>
       <div class="status-banner-body">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"/>
-          <line x1="12" y1="8" x2="12" y2="12"/>
-          <line x1="12" y1="16" x2="12.01" y2="16"/>
-        </svg>
         <strong>Could not load save:</strong>
         <span id="error-text"></span>
       </div>
-      <button type="button" class="btn" id="btn-dismiss-error" aria-label="Dismiss error">Dismiss</button>
+      <button type="button" class="btn" id="btn-dismiss-error">Dismiss</button>
     </div>
   </div>
 
   <!-- Landing / Dropzone Shell -->
   <div id="landing-view" class="landing-page">
-    <!-- Subtle tactical pitch geometry background -->
-    <svg class="pitch-bg" viewBox="0 0 1440 820" fill="none" aria-hidden="true">
-      <line x1="720" y1="0" x2="720" y2="820" stroke="#242d27" stroke-width="1" />
-      <circle cx="720" cy="340" r="118" stroke="#242d27" stroke-width="1" />
-      <circle cx="720" cy="340" r="4" fill="#242d27" />
-      <rect x="136" y="70" width="1168" height="680" stroke="#1d3328" stroke-width="1" stroke-dasharray="4 8" opacity="0.55" />
-    </svg>
-
     <div class="page-shell">
-      <!-- Top Brand Bar -->
       <header class="topbar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
+          <span class="brand-mark" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.4 12 23C16.6 21.4 20 16.8 20 11.5V5.5L12 2Z" fill="#3ddc84" />
-              <polyline points="8.5 12.2 11 14.7 15.8 9.6" stroke="#030504" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 2L4 5.5V11.5C4 16.8 7.4 21.4 12 23C16.6 21.4 20 16.8 20 11.5V5.5L12 2Z" fill="currentColor" />
+              <polyline points="8.5 12.2 11 14.7 15.8 9.6" stroke="#08140d" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-          </div>
-          <div class="brand-text">
-            <span class="brand-name">WLF Manager</span>
-            <span class="brand-sub">Season Command Center</span>
-          </div>
+          </span>
+          <span class="brand-name">WLF Manager</span>
         </div>
 
-        <nav class="topbar-actions" aria-label="Primary actions">
-          <button type="button" class="top-btn top-btn--amber" id="btn-header-demo">
-            <span class="amber-dot" aria-hidden="true"></span>
-            <span>Try Demo</span>
-          </button>
+        <nav class="topbar-actions" aria-label="Links">
           <a
             href="https://github.com/andreaserradev-gbj/wlf-manager/blob/main/prompts/web-llm-prompt.md"
             target="_blank"
             rel="noopener noreferrer"
-            class="top-btn"
-          >
-            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-            <span>Web LLM Prompt</span>
-          </a>
+            class="top-link"
+            title="Prompt template to pair with digest.json in ChatGPT, Claude, or Gemini"
+          >Web LLM prompt</a>
           <a
             href="https://github.com/andreaserradev-gbj/wlf-manager"
             target="_blank"
             rel="noopener noreferrer"
-            class="top-btn"
+            class="top-link"
+            aria-label="GitHub repository"
           >
-            <span>GitHub</span>
-            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M9 19c-4.5 1.5-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22" />
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z" />
             </svg>
+            <span>GitHub</span>
           </a>
         </nav>
       </header>
 
       <main>
-        <!-- Hero Split -->
-        <section class="hero-split" aria-label="Save file uploader and overview">
-          <div class="hero-copy">
-            <div class="local-badge">
-              <span class="local-dot" aria-hidden="true"></span>
-              <span class="local-badge-strong">100% Local in Your Browser</span>
-              <span class="local-badge-muted">· Zero uploads · Spoiler-free</span>
-            </div>
-
-            <h1 class="hero-headline">
-              <span class="headline-line headline-line--1">Your club's live</span>
-              <span class="headline-line headline-line--2">Season Command</span>
-              <span class="headline-line headline-line--3">Center</span>
-            </h1>
+        <!-- Hero + Drop Zone -->
+        <section class="hero-split" aria-label="Open a World League Football save">
+          <div class="hero-intro">
+            <h1 class="hero-headline">Inspect your World League Football save</h1>
 
             <p class="hero-lead">
-              Drop your local <strong>World League Football</strong> save to audit tactics, squad contracts, youth development, stadium economy, and transfer depth in seconds — and export a compact <span class="mono-chip">digest.json</span> for AI advisors.
+              Audit tactics, contracts, youth growth, and finances locally in your browser.
+              Saves are read-only, never uploaded, and keep fog-of-war hidden.
             </p>
-
-            <div class="hero-chips">
-              <span class="feature-chip">
-                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="5" y="11" width="14" height="10" rx="2" />
-                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                </svg>
-                Read-Only
-              </span>
-              <span class="feature-chip">
-                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-                Fog-of-War Safe
-              </span>
-              <span class="feature-chip">
-                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                </svg>
-                Instant Client-Side
-              </span>
-            </div>
           </div>
 
-          <!-- Interactive Drop Zone -->
           <div
             id="dropzone"
             class="drop-zone"
             role="button"
             tabindex="0"
-            aria-label="Drop a World League Football save file or click to browse"
+            aria-label="Drop a World League Football save file or click to open"
           >
-            <div class="drop-glow" aria-hidden="true"></div>
-            <svg class="drop-border-svg" preserveAspectRatio="none" aria-hidden="true">
-              <rect class="drop-border-rect" x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="14" ry="14" />
-            </svg>
-
             <input type="file" id="file-input" hidden />
 
             <div class="drop-content">
-              <div class="upload-tile" aria-hidden="true">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <div class="upload-icon-wrap" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
 
-              <h2 class="drop-title">
-                <span>Drop your</span>
-                <span class="mono-chip">career.wlf</span>
-                <span>save here</span>
-              </h2>
+              <h2 class="drop-title">Drop <code>career.wlf</code> here</h2>
 
               <p class="drop-desc">
-                Decompressed &amp; analyzed locally in memory — your save file never leaves this device.
+                Accepts <code>career.wlf</code>, IndexedDB snapshots, <code>.json</code> saves, or <code>digest.json</code>.
               </p>
 
-              <div class="format-chips" aria-label="Supported file formats">
-                <span class="mono-chip">career.wlf</span>
-                <span class="mono-chip">IndexedDB blob</span>
-                <span class="mono-chip">.json save</span>
-                <span class="mono-chip">digest.json</span>
-              </div>
-
               <div class="drop-actions">
-                <button type="button" class="drop-btn-primary" id="btn-choose-file">
-                  <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                  </svg>
-                  <span>Choose Save File</span>
-                </button>
-                <button type="button" class="drop-btn-amber" id="btn-try-demo">
-                  <span class="amber-dot" aria-hidden="true"></span>
-                  <span>Try Demo Save</span>
-                </button>
+                <button type="button" class="drop-btn-primary" id="btn-choose-file">Open save file</button>
+                <button type="button" class="drop-btn-secondary" id="btn-try-demo">Load demo save</button>
               </div>
             </div>
           </div>
-        </section>
 
-        <!-- 4 Core Module Feature Cards -->
-        <section class="features-section" aria-label="Core modules">
-          <article class="feature-card">
-            <div class="module-tile module-tile--green" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="16" rx="2" />
-                <line x1="12" y1="4" x2="12" y2="20" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
+          <dl class="capability-list">
+            <div>
+              <dt>Tactics &amp; XI</dt>
+              <dd>Spot out-of-position starters, footedness mismatches, and fatigued players.</dd>
             </div>
-            <h3 class="feature-title">Tactical Pitch &amp; XI</h3>
-            <p class="feature-desc">
-              Visual Starting XI spotting out-of-position starters, footedness mismatches, and fatigued players.
-            </p>
-          </article>
-
-          <article class="feature-card">
-            <div class="module-tile module-tile--amber" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
+            <div>
+              <dt>Squad &amp; renewals</dt>
+              <dd>Filter expiring contracts, high-upside youth, and unhappy or listed players.</dd>
             </div>
-            <h3 class="feature-title">Squad &amp; Renewals</h3>
-            <p class="feature-desc">
-              Sortable roster table with instant filters for expiring contracts, high potential gaps, U21s, and unhappy players.
-            </p>
-          </article>
-
-          <article class="feature-card">
-            <div class="module-tile module-tile--violet" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-                <polyline points="16 7 22 7 22 13" />
-              </svg>
+            <div>
+              <dt>Growth &amp; economy</dt>
+              <dd>Flag capped focuses, starved prospects, wage ratios, and stadium fill.</dd>
             </div>
-            <h3 class="feature-title">Growth &amp; Economy</h3>
-            <p class="feature-desc">
-              Flags capped focus slots, starved wonderkids, wage-to-revenue warnings, stadium fill, and sponsor traps.
-            </p>
-          </article>
-
-          <article class="feature-card">
-            <div class="module-tile module-tile--sky" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="12" y1="12" x2="12" y2="18" />
-                <polyline points="9 15 12 18 15 15" />
-              </svg>
+            <div>
+              <dt>AI export</dt>
+              <dd>Download a compact <code>digest.json</code> with optional name redaction.</dd>
             </div>
-            <h3 class="feature-title">1-Click digest.json</h3>
-            <p class="feature-desc">
-              Export a compact ~50 KB summary (with optional redaction) to pair with ChatGPT, Claude, or Gemini.
-            </p>
-          </article>
+          </dl>
         </section>
 
         <!-- Save File Path Helper -->
         <section class="helper-section" aria-labelledby="save-paths-heading">
           <div class="helper-head">
-            <div class="helper-title-group">
-              <div class="helper-icon-tile" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </div>
-              <div>
-                <h2 class="helper-heading" id="save-paths-heading">Where is my save file?</h2>
-                <p class="helper-sub">Select your OS to copy the default World League Football save location.</p>
-              </div>
-            </div>
+            <h2 class="helper-heading" id="save-paths-heading">Where is my save file?</h2>
 
             <div class="os-tabs" role="tablist" aria-label="Operating system save paths" id="os-tabs">
-              <div class="os-pill" id="os-pill" aria-hidden="true"></div>
               <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="windows">Windows</button>
               <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="macos">macOS</button>
               <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="linux-proton">Linux (Proton)</button>
@@ -329,88 +182,22 @@
           </div>
 
           <div class="path-bar">
-            <span class="path-tag">PATH</span>
             <code class="path-text" id="os-path-text"></code>
             <button type="button" class="copy-btn" id="btn-copy-path">
-              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="9" y="9" width="13" height="13" rx="2" />
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
               </svg>
-              <span id="copy-path-label">Copy Path</span>
+              <span id="copy-path-label">Copy path</span>
             </button>
           </div>
           <p class="helper-hint" id="os-path-note"></p>
         </section>
-
-        <!-- Privacy & AI Panels -->
-        <section class="panels-section" aria-label="Privacy and AI advisor details">
-          <div class="info-panel">
-            <div class="panel-head">
-              <div class="panel-title-wrap">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#3ddc84" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                </svg>
-                <h3 class="panel-heading">Privacy &amp; Fair Play</h3>
-              </div>
-              <span class="panel-badge panel-badge--green">Verified Local</span>
-            </div>
-            <ul class="panel-list">
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--green" aria-hidden="true">▸</span>
-                <span><strong>Zero server uploads:</strong> All gzip/deflate decompression and analysis runs locally in your browser tab.</span>
-              </li>
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--green" aria-hidden="true">▸</span>
-                <span><strong>100% read-only:</strong> Browsers only read a copy of the file you select — your save is never modified.</span>
-              </li>
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--green" aria-hidden="true">▸</span>
-                <span><strong>Spoiler-free by default:</strong> Respects in-game fog-of-war (unscouted free agents and hidden youth potential stay hidden).</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="info-panel">
-            <div class="panel-head">
-              <div class="panel-title-wrap">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                </svg>
-                <h3 class="panel-heading">Pair with Web LLMs or CLI</h3>
-              </div>
-              <span class="panel-badge panel-badge--sky">~50 KB JSON</span>
-            </div>
-            <ul class="panel-list">
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--sky" aria-hidden="true">▸</span>
-                <span>Click <strong>Download digest.json</strong> after loading your save to get a compact JSON summary for any AI chat.</span>
-              </li>
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--sky" aria-hidden="true">▸</span>
-                <span>Toggle <strong>Redact Name &amp; Path</strong> before downloading if you want to strip your manager name.</span>
-              </li>
-              <li class="panel-list-item">
-                <span class="list-arrow list-arrow--sky" aria-hidden="true">▸</span>
-                <span>
-                  Use our copy-paste
-                  <a class="sky-link" href="https://github.com/andreaserradev-gbj/wlf-manager/blob/main/prompts/web-llm-prompt.md" target="_blank" rel="noopener noreferrer">Web LLM Prompt</a>,
-                  or run the Python CLI &amp; Agent Skill from
-                  <a class="sky-link" href="https://github.com/andreaserradev-gbj/wlf-manager" target="_blank" rel="noopener noreferrer">GitHub</a>.
-                </span>
-              </li>
-            </ul>
-          </div>
-        </section>
       </main>
 
       <footer class="landing-footer">
-        <div class="footer-left">
-          <strong>Unofficial, fan-made companion tool</strong> for World League Football.
-          Not affiliated with or endorsed by Atero Games or ALP Interactive.
-        </div>
-        <div class="footer-right">
-          <span>Zero external CDNs · Zero analytics · Open-source MIT</span>
-        </div>
+        <span>Unofficial fan-made companion for World League Football. Not affiliated with Atero Games or ALP Interactive.</span>
+        <span>MIT License</span>
       </footer>
     </div>
   </div>
@@ -421,15 +208,8 @@
   <!-- Full-window drop overlay when dragging a new save over an open dashboard -->
   <div id="drop-overlay" class="drop-overlay" hidden>
     <div class="drop-overlay-box">
-      <div class="upload-tile" style="margin:0 auto 16px" aria-hidden="true">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-          <polyline points="17 8 12 3 7 8"/>
-          <line x1="12" y1="3" x2="12" y2="15"/>
-        </svg>
-      </div>
-      <div class="drop-title" style="margin-top:0">Drop save file to load</div>
-      <p class="drop-desc">Processed 100% locally in your browser — replaces the current dashboard.</p>
+      <div class="drop-title">Drop save file to open</div>
+      <p class="drop-desc">Replaces the current dashboard locally in your browser.</p>
     </div>
   </div>
 

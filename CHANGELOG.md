@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.3.0 - 2026-12-26
+
+### Changed
+
+- **Redesigned web app & standalone HTML dashboard (`web/`, `.agents/skills/wlf-season-planner/scripts/assets/`):** Replaced the dark card-heavy layout with a **Matchday Broadsheet + Broadcast Scoreboard** hybrid — combining a high-contrast obsidian/gold broadcast scoreboard header (rank, club banner, XI average) with warm archival paper ruled ledgers, an above-the-fold split opening spread (forest-green mown-turf tactical pitch plate beside the Action Dispatch checklist), and clean full-bleed broadsheet tables.
+- **Deslopped UI copy, badges & controls:** Removed redundant section sublabels, duplicate facts, middle-dot separators, all-caps table headers, nested borders, and default-state metadata badges; restricted badges strictly to actionable exceptions (`Expiring`, `Unhappy`, `Listed`, `Inj`, thin depth, active flags, and `Spoilers enabled`).
+- **Improved landing page & mobile layout:** Brought the hero, studio dropzone, and OS save-path finder above the fold on 14-inch laptops, reordered the dropzone ahead of capabilities on mobile (`<= 960px`), fixed full save-path wrapping without horizontal scrollbar clutter, and removed font-weight shift on tab/filter selection.
+
+### Added
+
+- **Collapsible long lists & URL-synced state:** Added `Show more` / `Show fewer` pagination caps to the Action Dispatch (8), First-Team Squad Ledger (12), Growth & Youth (8), and Market/Renewals (6) tables, plus URL query persistence for squad filters, search, sort (`?filter=`, `?q=`, `?sort=`, `?dir=`), OS path selection (`?os=`), demo mode (`?demo=1`), and section scroll-spy.
+
 ## v0.2.0 - 2026-12-25
 
 ### Added
