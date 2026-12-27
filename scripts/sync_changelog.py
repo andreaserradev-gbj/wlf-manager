@@ -17,7 +17,13 @@ REPO_SLUG = "andreaserradev-gbj/wlf-manager"
 
 def format_release(rel: dict) -> str:
     published = (rel.get("published_at") or "")[:10]
-    heading = f"## {rel.get('name') or rel.get('tag_name')} - {published}"
+    tag = rel.get("tag_name") or ""
+    name = (rel.get("name") or tag).strip()
+    if tag and name.startswith(tag) and len(name) > len(tag):
+        suffix = name[len(tag) :].strip()
+        heading = f"## {tag} - {published} {suffix}"
+    else:
+        heading = f"## {name} - {published}"
     body = (rel.get("body") or "_No release notes._").strip() or "_No release notes._"
     return f"{heading}\n\n{body}"
 

@@ -56,10 +56,13 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Extract local release notes
+      - name: Extract local release notes & title
+        id: notes
         if: steps.existing.outputs.exists == 'false'
         run: |
-          python3 scripts/extract_release_notes.py "${{ steps.version.outputs.version }}" > release-notes.md
+          title=$(python3 scripts/extract_release_notes.py "${{ steps.version.outputs.version }}" --title)
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          python3 scripts/extract_release_notes.py "${{ steps.version.outputs.version }}" --github > release-notes.md
 
       - name: Create GitHub release
         if: steps.existing.outputs.exists == 'false'
@@ -68,5 +71,5 @@ jobs:
         run: |
           gh release create "${{ steps.version.outputs.tag }}" \
             --target "${GITHUB_SHA}" \
-            --title "${{ steps.version.outputs.tag }}" \
+            --title "${{ steps.notes.outputs.title }}" \
             --notes-file release-notes.md

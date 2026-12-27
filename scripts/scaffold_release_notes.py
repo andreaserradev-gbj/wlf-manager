@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scaffold a new local release entry in CHANGELOG.md from commits since the last tag."""
+"""Scaffold a player-first local release entry in CHANGELOG.md from commits since the last tag."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def run_git(args: list[str]) -> str:
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     version = args[0] if args else VERSION_PATH.read_text(encoding="utf-8").strip()
+    subtitle = args[1].strip() if len(args) > 1 else ""
     tag = version if version.startswith("v") else f"v{version}"
     today = datetime.date.today().isoformat()
 
@@ -41,9 +42,19 @@ def main(argv: list[str] | None = None) -> None:
     log_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
     raw_commits = run_git(["log", log_range, "--pretty=format:%s"])
     commits = [line.strip() for line in raw_commits.splitlines() if line.strip()]
-    bullets = "\n".join(f"- {c}" for c in commits) if commits else "- Describe changes here."
+    tech_bullets = "\n".join(f"- {c}" for c in commits) if commits else "- Describe technical changes here."
 
-    entry = f"## {tag} - {today}\n\n### Changed\n\n{bullets}"
+    heading = f"## {tag} - {today} — {subtitle}" if subtitle else f"## {tag} - {today} — Short Release Title"
+    entry = (
+        f"{heading}\n\n"
+        "One-sentence summary of what this release improves for WLF players.\n\n"
+        "### Highlights\n\n"
+        "- **Feature or fix title** — Concise, player-facing impact (keep code names in Technical details below).\n\n"
+        "<details>\n"
+        "<summary>Technical details</summary>\n\n"
+        f"{tech_bullets}\n\n"
+        "</details>"
+    )
     start = existing.find(LOCAL_START)
     end = existing.find(LOCAL_END)
     if start == -1 or end == -1 or end < start:

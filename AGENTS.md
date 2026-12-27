@@ -27,11 +27,11 @@ python3 scripts/build_pages.py --serve --port 8000
 `VERSION` and `CHANGELOG.md` are the source of truth for releases (mirrored from `dev-workflow`):
 
 1. Bump the semver in `VERSION` whenever `wlf.py`, `.agents/`, or `web/` changes.
-2. Scaffold or write the matching `## vX.Y.Z - YYYY-MM-DD` entry under `<!-- LOCAL-RELEASES-START -->` in `CHANGELOG.md`:
+2. Scaffold or write the matching `## vX.Y.Z - YYYY-MM-DD — Short Release Title` entry under `<!-- LOCAL-RELEASES-START -->` in `CHANGELOG.md` using a player-first summary, plain-English bullets, and a collapsible `<details><summary>Technical details</summary>` block for file paths / internals:
    ```bash
    python3 scripts/scaffold_release_notes.py
    ```
-3. Commit and push to `main`. GitHub Actions (`.github/workflows/release-on-main.yml`) runs unit tests and automatically creates the `vX.Y.Z` GitHub Release from the local changelog entry.
+3. Commit and push to `main`. GitHub Actions (`.github/workflows/release-on-main.yml`) runs unit tests and automatically creates the `vX.Y.Z` GitHub Release (with title, Web App/CLI links, and `Full Changelog` compare link) from the local changelog entry.
 4. Activate local git hooks once per clone (`pre-commit` runs tests; `pre-push` enforces version bumps, changelog entries, and GitHub release sync):
    ```bash
    bash scripts/setup.sh

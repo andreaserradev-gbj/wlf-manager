@@ -4,14 +4,24 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
-## v0.3.1 - 2026-12-27
+## v0.3.1 - 2026-12-27 — Smarter Ticket, Skill & Formation Checks
+
+Fixes three false-positive warnings discovered during live career play so your Action Dispatch stays focused on real decisions.
 
 ### Fixed
 
-- **Manager ability 10-slot cap (`extract_wlf.py`, `web/wlf-extractor.js`):** Clamped `manager.skills.freePoints` to remaining slots under WLF's 10-ability cap (`MAX_MANAGER_SKILLS = 10`), preventing false-positive "Spend unspent manager ability point(s)" alerts once 10 abilities are taken.
-- **Peer-aware ticket-pricing heuristic (`extract_wlf.py`, `web/wlf-extractor.js`):** Replaced the naive `avgFillPct >= 82%` raise prompt with a league-peer & sellout-aware check — only recommends testing a hike when capacity-constrained (`sellouts >= 3` or `avgFillPct >= 96%`), and flags clubs priced `>10%` above their league's median ticket price with `0` sellouts to test lowering against WLF's live per-match revenue preview.
-- **`4-2-3-1` `AM` slot mapping (`extract_wlf.py`, `web/wlf-extractor.js`):** Added `AM` and `AMC` keys to `SLOT_TO_ROLES` so `AMC`/`CAM`/`TRQ` players are counted accurately in positional depth audits instead of reporting `0` natural players at `AM`.
-- **Game mechanics reference (`.agents/skills/wlf-season-planner/references/game-mechanics.md`):** Documented WLF's 10-ability cap, course-earned points, and steep league-peer ticket elasticity.
+- **Manager ability 10-slot cap** — Stops flagging "unspent manager ability points" once you hit WLF's `10/10` ability limit.
+- **League-aware ticket pricing** — Stops suggesting ticket hikes when you have `0` sellouts or are already priced above league peers, and instead flags overpriced tickets to check against WLF's live per-match revenue preview.
+- **`4-2-3-1` attacking midfielder depth** — Recognizes natural `AMC`/`CAM`/`TRQ` players in the `AM` slot instead of reporting `0` natural depth.
+
+<details>
+<summary>Technical details</summary>
+
+- Clamped `manager.skills.freePoints` against `MAX_MANAGER_SKILLS = 10` in Python (`extract_wlf.py`) and JS (`web/wlf-extractor.js`).
+- Computed same-league peer median `ticketPrice` and gated high-fill prompts on `sellouts >= 3` or `avgFillPct >= 96%`.
+- Added `AM` and `AMC` keys to `SLOT_TO_ROLES`, updated `.agents/skills/wlf-season-planner/references/game-mechanics.md`, and added unit + Node parity tests.
+
+</details>
 
 ## v0.3.0 - 2026-12-26
 
@@ -60,6 +70,28 @@ All notable changes to this project will be documented in this file.
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.3.1 - 2026-12-27 — Smarter Ticket, Skill & Formation Checks
+
+Fixes three false-positive warnings discovered during live career play so your Action Dispatch stays focused on real decisions.
+
+### Fixed
+
+- **Manager ability 10-slot cap** — Stops flagging "unspent manager ability points" once you hit WLF's `10/10` ability limit.
+- **League-aware ticket pricing** — Stops suggesting ticket hikes when you have `0` sellouts or are already priced above league peers, and instead flags overpriced tickets to check against WLF's live per-match revenue preview.
+- **`4-2-3-1` attacking midfielder depth** — Recognizes natural `AMC`/`CAM`/`TRQ` players in the `AM` slot instead of reporting `0` natural depth.
+
+<details>
+<summary>Technical details</summary>
+
+- Clamped `manager.skills.freePoints` against `MAX_MANAGER_SKILLS = 10` in Python (`extract_wlf.py`) and JS (`web/wlf-extractor.js`).
+- Computed same-league peer median `ticketPrice` and gated high-fill prompts on `sellouts >= 3` or `avgFillPct >= 96%`.
+- Added `AM` and `AMC` keys to `SLOT_TO_ROLES`, updated `.agents/skills/wlf-season-planner/references/game-mechanics.md`, and added unit + Node parity tests.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.3.0...v0.3.1`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.3.0...v0.3.1)
 
 ## v0.3.0 - 2026-12-26
 

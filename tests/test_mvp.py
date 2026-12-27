@@ -370,6 +370,15 @@ class TestWlfMvp(unittest.TestCase):
         self.assertTrue(len(notes.strip()) > 0)
         self.assertIn("###", notes)
 
+        title = extract_release_notes.extract_title(version, changelog)
+        self.assertTrue(title.startswith(f"v{version}"))
+        gh_notes = extract_release_notes.format_github_notes(version, changelog)
+        self.assertIn("Web App (Drag & Drop)", gh_notes)
+        self.assertIn("python3 wlf.py --out local/digest.json --html", gh_notes)
+        prev_tag = extract_release_notes.find_previous_tag(version, changelog)
+        if prev_tag:
+            self.assertIn(f"{prev_tag}...v{version}", gh_notes)
+
 
 if __name__ == "__main__":
     unittest.main()
