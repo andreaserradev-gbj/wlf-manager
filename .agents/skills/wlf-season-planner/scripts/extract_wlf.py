@@ -34,6 +34,7 @@ WAGE_RATIO_WARN_PCT = 55
 CASH_BUFFER_WEEKS = 8
 POT_GAP_STAR_THRESHOLD = 8
 MIN_FOCUS_SLOTS = 5
+MAX_MANAGER_SKILLS = 10
 EXPIRING_WINDOW_DAYS = 365
 
 _AUTO_HTML = object()
@@ -49,6 +50,8 @@ SLOT_TO_ROLES: dict[str, set[str]] = {
     "CM": {"MC", "CM", "CC"},
     "LM": {"ML", "LM", "CS"},
     "RM": {"MR", "RM", "CD"},
+    "AM": {"AMC", "CAM", "TRQ", "AM"},
+    "AMC": {"AMC", "CAM", "TRQ", "AM"},
     "CAM": {"AMC", "CAM", "TRQ", "AM"},
     "LW": {"AML", "LW", "AS"},
     "RW": {"AMR", "RW", "AD"},
@@ -835,11 +838,50 @@ def analyze_economy(
             "title": msg,
             "desc": "Keep cash reserved for upcoming scheduled transfer instalments.",
         })
-    if avg_fill_pct is not None and avg_fill_pct >= 82:
+    raw_teams = career.get("teams")
+    all_teams = list(raw_teams.values()) if isinstance(raw_teams, dict) else (raw_teams or [])
+    peer_prices = sorted(
+        t.get("ticketPrice")
+        for t in all_teams
+        if isinstance(t, dict)
+        and t.get("id") != team.get("id")
+        and t.get("leagueId") == team.get("leagueId")
+        and (t.get("ticketPrice") or 0) > 0
+    )
+    peer_median_price = round(statistics.median(peer_prices)) if peer_prices else None
+    ticket_price = team.get("ticketPrice")
+    sellouts = last_season_growth.get("sellouts") or 0
+    overpriced_vs_peers = (
+        ticket_price is not None
+        and peer_median_price is not None
+        and ticket_price > peer_median_price * 1.10
+        and sellouts == 0
+    )
+    capacity_constrained = (
+        avg_fill_pct is not None
+        and avg_fill_pct >= 82
+        and (sellouts >= 3 or avg_fill_pct >= 96)
+        and not overpriced_vs_peers
+    )
+
+    if overpriced_vs_peers:
         msg = (
-            f"High Stadium Fill ({avg_fill_pct}% avg, peak "
+            f"Ticket Price Above League Peers ({ticket_price} € vs {peer_median_price} € median, "
+            f"0 sellouts): check lowering in Stadium -> Pricing"
+        )
+        economy_flags.append(msg)
+        structured_actions.append({
+            "id": "econ:ticket-price-above-peers",
+            "tag": "Economy",
+            "severity": "info",
+            "title": msg,
+            "desc": "Check WLF's live per-match revenue preview — lowering closer to league peers can boost crowd and gate income.",
+        })
+    elif capacity_constrained:
+        msg = (
+            f"High Stadium Fill ({avg_fill_pct}% avg, {sellouts} sellouts, peak "
             f"{last_season_growth.get('homeBest')}/{team.get('stadiumCapacity')}): "
-            f"test raising ticket price ({team.get('ticketPrice')} €)"
+            f"test raising ticket price ({ticket_price} €)"
         )
         economy_flags.append(msg)
         structured_actions.append({
@@ -847,7 +889,7 @@ def analyze_economy(
             "tag": "Economy",
             "severity": "info",
             "title": msg,
-            "desc": "Test a small ticket price increase in Stadium -> Pricing.",
+            "desc": "Test +1 € steps in Stadium -> Pricing and confirm the live per-match revenue preview increases.",
         })
     if avg_fill_pct is not None and avg_fill_pct < 55:
         msg = (
@@ -1156,7 +1198,8 @@ def extract_digest(
     skills = _safe_dict(manager, "skills")
     earned_pts = sum(e.get("points", 0) for e in (skills.get("earned") or []))
     taken_nodes = skills.get("nodes") or []
-    free_points = max(0, earned_pts - len(taken_nodes))
+    remaining_skill_slots = max(0, MAX_MANAGER_SKILLS - len(taken_nodes))
+    free_points = min(max(0, earned_pts - len(taken_nodes)), remaining_skill_slots)
 
     # Recent high-priority / unread inbox alerts (calendar-agnostic 90-day window)
     inbox_alerts = [

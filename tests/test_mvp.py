@@ -283,6 +283,81 @@ class TestWlfMvp(unittest.TestCase):
             self.assertEqual(data.get("format"), "wlf-training")
             self.assertEqual(len(data["plan"]["days"]), 7)
 
+    def test_manager_skill_cap_and_am_slot_mapping(self) -> None:
+        # 1) Manager already at/above 10-ability cap should report 0 freePoints even with >10 earned points
+        capped_save = make_sample_save()
+        capped_save["career"]["manager"] = {
+            "name": "Test Mgr",
+            "skills": {
+                "earned": [{"reason": "START", "points": 3}] + [{"reason": "TITLE", "points": 1} for _ in range(10)],
+                "nodes": ["A1", "A2", "A3", "A4", "B1", "C1", "C2", "C3", "C4", "D1", "D2", "F1"],
+            },
+        }
+        # Also verify WLF's "AM" slot recognizes natural AMC/CAM players in depth audit
+        capped_save["career"]["tactics"]["slots"][8] = {"role": "AM"}
+        capped_path = self.save_path.parent / "capped.wlf"
+        with gzip.open(capped_path, "wt", encoding="utf-8") as fh:
+            json.dump(capped_save, fh)
+        d_capped = extract_wlf.extract_digest(capped_path)
+        self.assertEqual(d_capped["manager"]["skills"]["earnedPoints"], 13)
+        self.assertEqual(d_capped["manager"]["skills"]["freePoints"], 0)
+        self.assertFalse(any(a["id"] == "mgr:free-skill-points" for a in d_capped["actionItems"]))
+        self.assertIn("Thin Depth at AM: only 1 natural player(s) in first team", d_capped["marketAudit"]["marketNeeds"])
+
+        # 2) Below cap with excess earned points clamps freePoints to remaining slots (10 - 9 = 1)
+        near_cap = make_sample_save()
+        near_cap["career"]["manager"] = {
+            "name": "Test Mgr",
+            "skills": {
+                "earned": [{"reason": "START", "points": 12}],
+                "nodes": ["A1", "A2", "A3", "A4", "B1", "C1", "C2", "C3", "D1"],
+            },
+        }
+        near_path = self.save_path.parent / "near_cap.wlf"
+        with gzip.open(near_path, "wt", encoding="utf-8") as fh:
+            json.dump(near_cap, fh)
+        d_near = extract_wlf.extract_digest(near_path)
+        self.assertEqual(d_near["manager"]["skills"]["freePoints"], 1)
+
+    def test_ticket_price_peer_elasticity_heuristic(self) -> None:
+        # 1) Priced >10% above league peers with 0 sellouts (even at 93% fill) flags lowering, NOT raising
+        over_save = make_sample_save()
+        over_save["career"]["teams"][0]["ticketPrice"] = 19
+        over_save["career"]["teams"][0]["growth"]["seasons"][0] = {
+            "season": 2025,
+            "homeMatches": 15,
+            "fillTotal": 14.0,
+            "homeBest": 2949,
+            "sellouts": 0,
+        }
+        over_save["career"]["teams"][1]["ticketPrice"] = 16
+        over_path = self.save_path.parent / "overpriced.wlf"
+        with gzip.open(over_path, "wt", encoding="utf-8") as fh:
+            json.dump(over_save, fh)
+        d_over = extract_wlf.extract_digest(over_path)
+        ids_over = {a["id"] for a in d_over["actionItems"]}
+        self.assertIn("econ:ticket-price-above-peers", ids_over)
+        self.assertNotIn("econ:ticket-price-high-fill", ids_over)
+
+        # 2) Priced at/below league peers with 0 sellouts and 93% fill does NOT nag to raise
+        opt_save = make_sample_save()
+        opt_save["career"]["teams"][0]["ticketPrice"] = 13
+        opt_save["career"]["teams"][0]["growth"]["seasons"][0] = {
+            "season": 2025,
+            "homeMatches": 15,
+            "fillTotal": 14.0,
+            "homeBest": 2860,
+            "sellouts": 0,
+        }
+        opt_save["career"]["teams"][1]["ticketPrice"] = 16
+        opt_path = self.save_path.parent / "optimal_price.wlf"
+        with gzip.open(opt_path, "wt", encoding="utf-8") as fh:
+            json.dump(opt_save, fh)
+        d_opt = extract_wlf.extract_digest(opt_path)
+        ids_opt = {a["id"] for a in d_opt["actionItems"]}
+        self.assertNotIn("econ:ticket-price-above-peers", ids_opt)
+        self.assertNotIn("econ:ticket-price-high-fill", ids_opt)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

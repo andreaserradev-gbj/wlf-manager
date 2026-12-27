@@ -6,6 +6,7 @@
   const CASH_BUFFER_WEEKS = 8;
   const POT_GAP_STAR_THRESHOLD = 8;
   const MIN_FOCUS_SLOTS = 5;
+  const MAX_MANAGER_SKILLS = 10;
   const EXPIRING_WINDOW_DAYS = 365;
 
   const SLOT_TO_ROLES = {
@@ -19,6 +20,8 @@
     CM: new Set(["MC", "CM", "CC"]),
     LM: new Set(["ML", "LM", "CS"]),
     RM: new Set(["MR", "RM", "CD"]),
+    AM: new Set(["AMC", "CAM", "TRQ", "AM"]),
+    AMC: new Set(["AMC", "CAM", "TRQ", "AM"]),
     CAM: new Set(["AMC", "CAM", "TRQ", "AM"]),
     LW: new Set(["AML", "LW", "AS"]),
     RW: new Set(["AMR", "RW", "AD"]),
@@ -977,18 +980,65 @@
         desc: "Keep cash reserved for upcoming scheduled transfer instalments.",
       });
     }
-    if (avgFillPct != null && avgFillPct >= 82) {
+    const rawTeams = career.teams;
+    const allTeams = Array.isArray(rawTeams)
+      ? rawTeams
+      : isPlainObject(rawTeams)
+      ? Object.values(rawTeams)
+      : [];
+    const peerPrices = allTeams
+      .filter(
+        (t) =>
+          isPlainObject(t) &&
+          t.id !== team.id &&
+          t.leagueId === team.leagueId &&
+          (t.ticketPrice || 0) > 0
+      )
+      .map((t) => t.ticketPrice)
+      .sort((a, b) => a - b);
+    let peerMedianPrice = null;
+    if (peerPrices.length) {
+      const mid = Math.floor(peerPrices.length / 2);
+      const med =
+        peerPrices.length % 2 === 1
+          ? peerPrices[mid]
+          : (peerPrices[mid - 1] + peerPrices[mid]) / 2;
+      peerMedianPrice = pyRound(med);
+    }
+    const ticketPrice = getOrNull(team, "ticketPrice");
+    const sellouts = lastSeasonGrowth.sellouts || 0;
+    const overpricedVsPeers =
+      ticketPrice != null &&
+      peerMedianPrice != null &&
+      ticketPrice > peerMedianPrice * 1.1 &&
+      sellouts === 0;
+    const capacityConstrained =
+      avgFillPct != null &&
+      avgFillPct >= 82 &&
+      (sellouts >= 3 || avgFillPct >= 96) &&
+      !overpricedVsPeers;
+
+    if (overpricedVsPeers) {
+      const msg = `Ticket Price Above League Peers (${ticketPrice} € vs ${peerMedianPrice} € median, 0 sellouts): check lowering in Stadium -> Pricing`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:ticket-price-above-peers",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Check WLF's live per-match revenue preview — lowering closer to league peers can boost crowd and gate income.",
+      });
+    } else if (capacityConstrained) {
       const homeBest = getOrNull(lastSeasonGrowth, "homeBest");
       const cap = getOrNull(team, "stadiumCapacity");
-      const tp = getOrNull(team, "ticketPrice");
-      const msg = `High Stadium Fill (${pyFloatStr(avgFillPct)}% avg, peak ${homeBest === null ? "None" : homeBest}/${cap === null ? "None" : cap}): test raising ticket price (${tp === null ? "None" : tp} €)`;
+      const msg = `High Stadium Fill (${pyFloatStr(avgFillPct)}% avg, ${sellouts} sellouts, peak ${homeBest === null ? "None" : homeBest}/${cap === null ? "None" : cap}): test raising ticket price (${ticketPrice === null ? "None" : ticketPrice} €)`;
       economyFlags.push(msg);
       structuredActions.push({
         id: "econ:ticket-price-high-fill",
         tag: "Economy",
         severity: "info",
         title: msg,
-        desc: "Test a small ticket price increase in Stadium -> Pricing.",
+        desc: "Test +1 € steps in Stadium -> Pricing and confirm the live per-match revenue preview increases.",
       });
     }
     if (avgFillPct != null && avgFillPct < 55) {
@@ -1372,7 +1422,8 @@
     const skills = safeDict(manager, "skills");
     const earnedPts = (skills.earned || []).reduce((sum, e) => sum + ((e && e.points) || 0), 0);
     const takenNodes = Array.isArray(skills.nodes) ? skills.nodes : [];
-    const freePoints = Math.max(0, earnedPts - takenNodes.length);
+    const remainingSkillSlots = Math.max(0, MAX_MANAGER_SKILLS - takenNodes.length);
+    const freePoints = Math.min(Math.max(0, earnedPts - takenNodes.length), remainingSkillSlots);
 
     // Recent high-priority / unread inbox alerts
     const inboxAlerts = (career.inboxMessages || [])

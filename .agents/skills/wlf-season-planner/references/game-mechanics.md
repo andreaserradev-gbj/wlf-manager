@@ -58,15 +58,18 @@ Concise, community-maintained reference for **World League Football** (Steam App
   - Keep annual wages healthy relative to estimated revenue (flag above `~55%`).
   - Maintain a cash buffer of at least **8 weeks of wages** before paying upfront transfer fees.
   - Account for scheduled transfer instalments (`payables`) and weekly `bankLoan` repayments.
-- **Stadium & pricing:** Compare `ticketPrice` / `seasonTicketPrice` against `lastSeasonAttendance.avgFillPct` (`>= 82%` → test raising ticket prices; `< 55%` → test lowering). Check for empty `stadiumSponsors` naming/stand slots.
+- **Stadium & pricing:** WLF has steep local ticket-price elasticity tied to the league's baseline price. Compare `ticketPrice` against same-league peers and `lastSeasonAttendance.sellouts` (not just `avgFillPct`):
+  - Only raise prices when actually capacity-constrained (`sellouts >= 3` or `avgFillPct >= 96%`), and **always verify** against the live per-match revenue preview (`Stadium → Pricing`).
+  - If `ticketPrice` is already `> 10%` above the league peer median with `0` sellouts, **lowering** closer to peers often increases total matchday gate income dramatically.
+  - Check for empty `stadiumSponsors` naming/stand slots.
 - **Sponsor traps:** Watch `autoSponsors` and `BOARD_SPONSORS` inbox offers — avoid locking 5–10 year deals right before promotion or a major reputation jump.
 
 ---
 
 ## 6. Manager Progression
 
-- **Ability points (`manager.skills`):** Earned from starting points, coaching licences (`LICENCE_C`, `LICENCE_B`, `LICENCE_A`), meeting board targets (`TARGET_MET`), and trophies (`TITLE`).
-- **Skill tree branches:** Spent across four node trees (`A`, `B`, `C`, `D` — e.g., `A1..A4`, `B1..`, `C1..`, `D1..`). Always check `manager.skills.freePoints` so earned points don't sit idle.
+- **Ability points (`manager.skills`):** Earned from starting points, coaching licences (`LICENCE_C`, `LICENCE_B`, `LICENCE_A`, youth/keeper courses), meeting board targets (`TARGET_MET`), and trophies (`TITLE`).
+- **10-ability cap & skill tree branches:** Active manager abilities are capped at **10** (`10/10` in-game) across the skill tree branches (`A`, `B`, `C`, `D`, `F`). Once 10 abilities are taken, additional earned points do not grant extra spendable slots (`freePoints = 0`). Before the cap, check `manager.skills.freePoints` so earned points don't sit idle.
 
 ---
 
