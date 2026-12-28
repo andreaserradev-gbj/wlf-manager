@@ -872,6 +872,297 @@ class TestWlfMvp(unittest.TestCase):
         self.assertIn("Active Sell-On Clauses", html_out)
         self.assertIn("Weekly cash flow", html_out)
 
+    def test_market_scanner_all_markets_fog_of_war_and_cli(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        career["teams"][0]["reputation"] = 70.0
+        career["teams"][0]["scoutPackage"] = "WORLD"
+        career["teams"].append(
+            {"id": "t3", "name": "Giant FC", "country": "ENG", "leagueId": "lg1", "reputation": 85.0}
+        )
+        career["teams"].append(
+            {"id": "t4", "name": "Midtable Town", "country": "ESP", "leagueId": "lg2", "reputation": 71.0}
+        )
+        career["leagues"].append({"id": "lg2", "name": "LaLiga", "shortName": "ESP", "teams": ["t4"]})
+
+        # Demo United has 0 natural RB in squad -> RB is in neededSlots
+        career["playersMap"]["t2"] = [
+            # Scouted via full report (known pool)
+            {
+                "id": "m_scouted_rb",
+                "name": "Scouted Rightback",
+                "age": 24,
+                "role": "DR",
+                "rating": 75,
+                "potential": 82,
+                "potentialBand": [76, 84],
+                "wage": 600,
+                "value": 900_000,
+                "reputation": 72.0,
+                "contractEnd": "2028-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 880,
+                "averageRating": 7.1,
+            },
+            # Unscouted transfer-listed + distressed
+            {
+                "id": "m_tlisted",
+                "name": "Listed Fullback",
+                "age": 25,
+                "role": "RB",
+                "rating": 79,
+                "potential": 84,
+                "wage": 700,
+                "value": 1_200_000,
+                "reputation": 73.0,
+                "isTransferListed": True,
+                "transferRequest": True,
+                "contractEnd": "2028-06-30",
+                "matchesPlayed": 8,
+                "seasonMinutes": 620,
+                "averageRating": 7.2,
+            },
+            # Unscouted Bosman (no preContract)
+            {
+                "id": "m_bosman",
+                "name": "Expiring Mid",
+                "age": 26,
+                "role": "CM",
+                "rating": 76,
+                "potential": 76,
+                "wage": 650,
+                "value": 1_100_000,
+                "reputation": 72.5,
+                "contractEnd": "2027-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 850,
+                "averageRating": 7.35,
+            },
+            # Expiring WITH preContract -> must NOT be in bosman
+            {
+                "id": "m_precon",
+                "name": "Already Signed Away",
+                "age": 27,
+                "role": "CM",
+                "rating": 77,
+                "potential": 77,
+                "wage": 650,
+                "value": 1_000_000,
+                "reputation": 73.0,
+                "contractEnd": "2027-06-30",
+                "preContract": {"teamId": "t3"},
+                "matchesPlayed": 10,
+                "seasonMinutes": 900,
+                "averageRating": 6.6,
+            },
+            # Own loaned-out player -> must be excluded from external market scan
+            {
+                "id": "m_own_loan",
+                "name": "Own Loanee",
+                "age": 20,
+                "role": "RB",
+                "rating": 70,
+                "potential": 82,
+                "reputation": 71.0,
+                "isLoan": True,
+                "loanFromTeamId": "t1",
+                "isTransferListed": True,
+            },
+        ]
+        career["playersMap"]["t3"] = [
+            # Unscouted young starved prospect at higher-rep club -> loan opportunity
+            {
+                "id": "m_loan_opp",
+                "name": "Benched Wonderkid",
+                "age": 20,
+                "role": "RB",
+                "rating": 73,
+                "potential": 89,
+                "wage": 800,
+                "value": 4_000_000,
+                "reputation": 74.0,
+                "contractEnd": "2030-06-30",
+                "matchesPlayed": 1,
+                "seasonMinutes": 60,
+            },
+            # Explicitly loan-listed player
+            {
+                "id": "m_loan_listed",
+                "name": "Loan Listed Kid",
+                "age": 21,
+                "role": "CM",
+                "rating": 71,
+                "potential": 81,
+                "wage": 500,
+                "value": 1_500_000,
+                "reputation": 71.0,
+                "isLoanListed": True,
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 2,
+                "seasonMinutes": 120,
+            },
+        ]
+        career["playersMap"]["t4"] = [
+            # Affordable release clause (<= maxClauseFee 1.5M)
+            {
+                "id": "m_clause_ok",
+                "name": "Clause Bargain",
+                "age": 23,
+                "role": "DR",
+                "rating": 75,
+                "potential": 81,
+                "wage": 450,
+                "value": 1_800_000,
+                "reputation": 71.5,
+                "releaseClause": {"fee": 1_200_000},
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 9,
+                "seasonMinutes": 780,
+                "averageRating": 7.15,
+            },
+            # Unaffordable release clause (90M) -> excluded from release_clause
+            {
+                "id": "m_clause_huge",
+                "name": "Mega Clause Star",
+                "age": 24,
+                "role": "ST",
+                "rating": 85,
+                "potential": 90,
+                "wage": 5000,
+                "value": 60_000_000,
+                "reputation": 72.0,
+                "releaseClause": {"fee": 90_000_000},
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 900,
+                "averageRating": 6.6,
+            },
+            # Open-market high-form standout (not listed, not expiring, unscouted)
+            {
+                "id": "m_open_lead",
+                "name": "Open Market Gem",
+                "age": 22,
+                "role": "DC",
+                "altRoles": ["RB"],
+                "rating": 74,
+                "potential": 83,
+                "wage": 400,
+                "value": 1_400_000,
+                "reputation": 72.0,
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 900,
+                "goals": 2,
+                "assists": 3,
+                "averageRating": 7.55,
+            },
+        ]
+        career["shortlist"] = ["m_tlisted"]
+        career["watchLists"] = [{"name": "Summer RBs", "ids": ["m_scouted_rb"]}]
+        career["scouting"] = {
+            "known": {
+                "fa1": True,
+                "m_scouted_rb": {"since": "2026-09-01", "report": True, "reportedOn": "2026-09-10"},
+            },
+            "assignments": [
+                {"id": "a1", "country": "ENG", "done": True, "scannedIds": ["m_scouted_rb"], "highlights": []}
+            ],
+        }
+        career["freeAgents"][0]["reputation"] = 69.0
+        career["freeAgents"][1]["reputation"] = 70.5
+        career["freeAgents"][1]["caps"] = 12
+
+        path = self.save_path.parent / "market_scan.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path, include_spoilers=False)
+        ms = d["marketScanner"]
+        by_id = {c["id"]: c for c in ms["candidates"]}
+
+        # Own loanee must never appear as an external market candidate
+        self.assertNotIn("m_own_loan", by_id)
+        # Pre-contract player must not appear in bosman
+        self.assertNotIn("m_precon", by_id)
+        # Unaffordable 90M clause player must not appear in release_clause
+        self.assertNotIn("m_clause_huge", by_id)
+
+        # All 8 market channels covered
+        self.assertIn("scouted", by_id["m_scouted_rb"]["markets"])
+        self.assertIn("shortlist", by_id["m_scouted_rb"]["markets"])
+        self.assertEqual(by_id["m_scouted_rb"]["watchLists"], ["Summer RBs"])
+        self.assertEqual(by_id["m_scouted_rb"]["scoutSource"], "report")
+        self.assertEqual(by_id["m_scouted_rb"]["rating"], 75)
+        self.assertEqual(by_id["m_scouted_rb"]["potential"], [76, 84])
+        self.assertTrue(by_id["m_scouted_rb"]["fitsNeed"])
+
+        self.assertIn("transfer_listed", by_id["m_tlisted"]["markets"])
+        self.assertIn("shortlist", by_id["m_tlisted"]["markets"])
+        self.assertTrue(by_id["m_tlisted"]["isDistressed"])
+        self.assertIn("bosman", by_id["m_bosman"]["markets"])
+        self.assertIn("loan", by_id["m_loan_opp"]["markets"])
+        self.assertTrue(by_id["m_loan_opp"]["isLoanOpportunity"])
+        self.assertIn("loan", by_id["m_loan_listed"]["markets"])
+        self.assertTrue(by_id["m_loan_listed"]["isLoanListed"])
+        self.assertIn("release_clause", by_id["m_clause_ok"]["markets"])
+        self.assertEqual(by_id["m_clause_ok"]["releaseClauseFee"], 1_200_000)
+        self.assertIn("open_market", by_id["m_open_lead"]["markets"])
+        self.assertTrue(by_id["m_open_lead"]["fitsNeed"])  # matched via altRoles ["RB"]
+        self.assertIn("free_agent", by_id["fa1"]["markets"])
+        self.assertIn("free_agent", by_id["fa2"]["markets"])
+
+        # Strict fog-of-war: EVERY unscouted candidate hides rating, potential, value, wageYearly
+        for c in ms["candidates"]:
+            if not c["scouted"]:
+                self.assertTrue(c["needsScouting"])
+                self.assertIsNone(c["rating"], msg=f"Leaked rating for {c['id']}")
+                self.assertIsNone(c["potential"], msg=f"Leaked potential for {c['id']}")
+                self.assertIsNone(c["value"], msg=f"Leaked value for {c['id']}")
+                self.assertIsNone(c["wageYearly"], msg=f"Leaked wage for {c['id']}")
+
+        # Zero implicit ranking leak: mutating hidden rating/potential of unscouted player
+        # MUST NOT change scanScore when include_spoilers=False
+        orig_score = by_id["m_open_lead"]["scanScore"]
+        career["playersMap"]["t4"][2]["rating"] = 40
+        career["playersMap"]["t4"][2]["potential"] = 41
+        path_mut = self.save_path.parent / "market_scan_mut.wlf"
+        with gzip.open(path_mut, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+        d_mut = extract_wlf.extract_digest(path_mut, include_spoilers=False)
+        mut_row = next(c for c in d_mut["marketScanner"]["candidates"] if c["id"] == "m_open_lead")
+        self.assertEqual(mut_row["scanScore"], orig_score)
+
+        # Spoilers mode unlocks hidden attributes on unscouted candidates
+        d_spoil = extract_wlf.extract_digest(path, include_spoilers=True)
+        spoil_by_id = {c["id"]: c for c in d_spoil["marketScanner"]["candidates"]}
+        self.assertEqual(spoil_by_id["m_tlisted"]["rating"], 79)
+        self.assertEqual(spoil_by_id["m_tlisted"]["potential"], 84)
+        self.assertEqual(spoil_by_id["fa2"]["rating"], 80)
+
+        # Action Dispatch surfaces open-market scout observation leads for squad needs
+        action_ids = {a["id"] for a in d["actionItems"]}
+        self.assertIn("mkt:scout-observations", action_ids)
+
+        # CLI Markdown report honors role & max-age filters and masks unscouted OVR
+        md_all = extract_wlf.format_market_scan_report(d)
+        self.assertIn("Market Scanner Report", md_all)
+        self.assertIn("Scouted Rightback", md_all)
+        self.assertIn("Open Market Gem", md_all)
+        self.assertIn("Benched Wonderkid", md_all)
+        self.assertIn("Hidden Secret", md_all)
+        self.assertNotIn("OVR 79", md_all)  # m_tlisted is unscouted!
+
+        md_filtered = extract_wlf.format_market_scan_report(d, role_filter="RB", max_age=22)
+        self.assertIn("Open Market Gem", md_filtered)
+        self.assertIn("Benched Wonderkid", md_filtered)
+        self.assertNotIn("Expiring Mid", md_filtered)
+        self.assertNotIn("Listed Fullback", md_filtered)
+
+        # HTML dashboard embeds the Market Scanner section cleanly
+        html_out = render_dashboard.render_html(d)
+        self.assertIn('id="sec-scanner"', html_out)
+        self.assertIn("Market Scanner", html_out)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

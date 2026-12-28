@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.8.0 - 2026-12-28 — All-Market Player Scanner & Scout Observation Queue
+
+Adds a fog-of-war-safe Market Scanner across every player market — both your scouting lists/known pool and open markets ready to put under scout observation — to the CLI, JSON digest, interactive HTML dashboard, and drag-and-drop web app.
+
+### Added
+
+- **All-Market Player Scanner (`marketScanner`)** — Scans all clubs and free agents across 8 market channels: Shortlist & Watchlists, Scouted / Known Pool (`scouting.known` & assignment highlights), Transfer Listed & Distressed (`transferRequest` / `unsettled`), Free Agents, Expiring / Bosman (excluding `preContract`), Loan Market (`isLoanListed` plus young low-minute prospects at higher-reputation clubs), Affordable Release Clauses, and Open-Market Standouts.
+- **Strict Fog-of-War Open-Market Observation** — Keeps unscouted players' hidden `rating`, `potential`, `value`, and `wageYearly` masked by default and ranks open-market candidates strictly on public metadata (`reputation`, match `averageRating`, minutes, goals/assists, international caps, contract expiry, club reputation, and positional need fit) so you can identify players to send scouts to without spoilers.
+- **Interactive Dashboard Market Scanner & Observation Queue (`#sec-scanner`)** — Filter by market channel, knowledge scope (`All`, `Scouted only`, `Needs scouting`, `To Scout` queue), squad positional needs, position group, or text search; pin open-market targets to a persistent `localStorage` observation queue with one-click clipboard export.
+- **CLI Market Scan Mode (`--scan-market`)** — Print a structured Markdown market report right in the terminal with `--market-role`, `--market-max-age`, and `--market-limit` filters, plus a Market Scanner summary block in `--summary`.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `scan_markets`, `neededSlots` in `analyze_market`, `format_market_scan_report`, and CLI flags `--scan-market`, `--market-role`, `--market-max-age`, and `--market-limit` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py`, mirrored 1:1 in `web/wlf-extractor.js`.
+- Added the full-width `#sec-scanner` interactive Market Scanner ledger, pinned `localStorage` observation queue, clipboard export, and scoped table sort listeners in `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css`.
+- Updated `.agents/skills/wlf-season-planner/SKILL.md`, `.agents/skills/wlf-season-planner/references/game-mechanics.md`, `AGENTS.md`, and `README.md`, and added Python + Node parity and fog-of-war non-leakage tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.7.0 - 2026-12-28 — Cash-Flow Burn Rate, Sell-On Radar, Club Climate & Manager Crew
 
 Adds true weekly cash-flow burn & runway tracking, sell-on clause radar, granular commercial & project audits, supporter/federation sanctions alerts, and manager backroom crew & course tracking to both the CLI and web app.
@@ -166,6 +186,57 @@ Fixes three false-positive warnings discovered during live career play so your A
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.7.0 - 2026-12-28 — Cash-Flow Burn Rate, Sell-On Radar, Club Climate & Manager Crew
+
+Adds true weekly cash-flow burn & runway tracking, sell-on clause radar, granular commercial & project audits, supporter/federation sanctions alerts, and manager backroom crew & course tracking to both the CLI and web app.
+
+### Added
+
+- **Weekly cash-flow burn rate & runway (`finances.cashFlow`)** — Computes real weekly income/expense/net burn and weeks of cash runway from `weekInProgress`/`lastFinancialSummary` plus 6-month `cashBook` history, flagging tight runways (`< 26` weeks) and expiring parachute payment cliffs (`parachuteSeasons <= 1`).
+- **Sell-on clause radar (`finances.sellOns`)** — Tracks both incoming sell-on windfalls on former players and outgoing percentage cuts owed to previous clubs on current squad players, displayed in a dedicated dashboard table.
+- **Commercial slots, expiring sponsors & active works (`finances.sponsorAudit`, `finances.projects`)** — Audits `extraSponsors`, `standDeals`, `stadiumNameDeal`, `kitMaker`, and `activeSponsor` for open slots or final-year expiries, and surfaces active facility/stadium construction projects including temporarily closed seats.
+- **Club climate & federation sanctions (`clubClimate`)** — Tracks `supporters` anger/winless streaks and `federation` reports, fines, closed stands/doors, and `crowdPending` hearings with dedicated Action Dispatch warnings.
+- **Manager crew seats, courses & academy deep (`manager.crew`, `manager.courses`, `youth.academyDeep`)** — Flags unspent backroom crew seats, idle manager study/licence slots, and surfaces academy school level, specialists, and satellite partner counts.
+
+<details>
+<summary>Technical details</summary>
+
+- Extended `analyze_economy` / `analyzeEconomy` and added `analyze_club_climate` / `analyzeClubClimate`, `manager.crew`, `manager.courses`, `manager.personal`, and `youth.academyDeep` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css` with weekly cash flow, active works, supporter anger, Active Sell-On Clauses table, and `.cat-club` Action Dispatch styling.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.6.0...v0.7.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.6.0...v0.7.0)
+
+## v0.6.0 - 2026-12-28 — Loan Army Tracker, Fog-of-War Shortlist Hub & Promise Governance
+
+Adds loaned-out/loaned-in tracking with recall alerts, a fog-of-war-safe shortlist & scouting hub, role/media promise governance, release-clause poaching checks, and youth mentoring audits to both the CLI and web app.
+
+### Added
+
+- **Loan Army tracker (`loans`)** — Scans all clubs for players loaned out from your club (tracking apps, minutes, rating growth, and recall eligibility) alongside loaned-in players, flagging starved recallable loanees (`< 180` mins) and key loaned-in starters returning at season end.
+- **Fog-of-war-safe Shortlist Tracker (`scouting.shortlistResolved`)** — Resolves `shortlist` and `watchLists` IDs against `scouting.known`, surfacing club, role, OVR, value, Bosman expiry badges, and `agentTalks` quotes for scouted targets while masking unscouted attributes.
+- **Idle scouting alert** — Counts active vs finished `scouting.assignments` and alerts when all scout missions have completed and scouts are sitting idle.
+- **Role promises, release clauses, adaptation & youth mentoring** — Flags underused `STARTER`/`KEY` `contractClauses.rolePromise` players, release clauses close to market value (`<= 1.25x`), active media/board promises (`contacts.promises`), adapting signings (`settled < 80%`), and unused U21 youth mentoring (`youthPlan`).
+
+### Fixed
+
+- **Normalized `scouting.negotiations` parity** — Normalizes dict-backed schema-63 `negotiations` to a list across both Python and JS extractors.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `analyze_loans` / `analyzeLoans`, shortlist/watchlist resolution, `agentTalks` summary, idle assignment detection, release-clause/role-promise/mentoring checks, and `manager.activePromises` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` with Loan Army, Shortlist Tracker, and `Clause`/`Adapting` squad indicators.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.5.0...v0.6.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.5.0...v0.6.0)
 
 ## v0.5.0 - 2026-12-28 — Matchday Dossier, Net Loan Wages & Training Load Audits
 

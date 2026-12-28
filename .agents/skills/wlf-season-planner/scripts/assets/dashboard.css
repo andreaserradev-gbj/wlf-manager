@@ -644,6 +644,9 @@ section {
 
 .b-amber { background: var(--brass-soft); color: var(--brass); }
 .b-red   { background: var(--vermilion-soft); color: var(--vermilion); }
+.b-green { background: var(--forest-soft); color: var(--forest); }
+.b-blue  { background: #e0ebff; color: var(--slate-blue); }
+.b-slate { background: var(--paper-tint); color: var(--body); }
 
 .t-good  { color: var(--forest); }
 .t-gold  { color: var(--brass); }
@@ -765,6 +768,75 @@ section {
   outline: none;
   border-color: var(--forest);
   box-shadow: 0 0 0 2px rgba(20, 83, 45, 0.16);
+}
+
+.filter-select {
+  height: 32px;
+  background: var(--paper-card);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.filter-select:focus {
+  outline: none;
+  border-color: var(--forest);
+}
+
+.scanner-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.scanner-subbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.scanner-right {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.scanner-markets {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.scanner-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.scanner-sub {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.obs-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--forest);
+  cursor: pointer;
+}
+
+tr.row-observed td {
+  background: var(--forest-soft);
 }
 
 /* ================= BROADSHEET TABLES ================= */

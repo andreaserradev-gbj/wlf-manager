@@ -116,6 +116,7 @@
     <a href="#sec-growth">Growth &amp; Youth</a>
     <a href="#sec-economy">Economy &amp; Stadium</a>
     <a href="#sec-market">Market &amp; Renewals</a>
+    <a href="#sec-scanner">Market Scanner</a>
   </nav>
 
   <section id="sec-tactics" class="spread-opening">
@@ -235,6 +236,60 @@
       <h2>Market &amp; Renewals</h2>
     </div>
     <div class="grid-2" data-el="market-grid"></div>
+  </section>
+
+  <section id="sec-scanner">
+    <div class="sec-head">
+      <h2>Market Scanner</h2>
+      <span class="sec-note" data-el="scanner-meta"></span>
+    </div>
+    <div class="scanner-controls" data-el="scanner-controls">
+      <div class="filter-chips" data-el="scanner-channels"></div>
+      <div class="scanner-subbar">
+        <div class="filter-chips" data-el="scanner-scope">
+          <button class="btn active" type="button" data-scope="all">All targets</button>
+          <button class="btn" type="button" data-scope="scouted">Scouted only</button>
+          <button class="btn" type="button" data-scope="open" title="Unscouted open-market players to put under scout observation">Needs scouting</button>
+          <button class="btn" type="button" data-scope="queue" data-el="scanner-queue-btn">To Scout (0)</button>
+        </div>
+        <div class="scanner-right">
+          <button class="btn" type="button" data-el="scanner-needs-btn" style="display:none"></button>
+          <select class="filter-select" data-el="scanner-pos" aria-label="Filter market scanner by position group">
+            <option value="ALL">All positions</option>
+            <option value="GK">GK</option>
+            <option value="DEF">DEF</option>
+            <option value="MID">MID</option>
+            <option value="ATT">ATT</option>
+          </select>
+          <div class="search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input class="search-input" data-el="scanner-search" type="search" placeholder="Search player, club, league, role..." aria-label="Search market scanner" />
+          </div>
+          <button class="btn" type="button" data-el="scanner-copy-queue" style="display:none" title="Copy pinned observation targets to clipboard">Copy queue</button>
+        </div>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th title="Pin players to your Scout Observation queue">Pin</th>
+            <th class="sortable" data-sort="name">Player <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="club">Club &amp; League <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="role">Role <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="age">Age <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="rating">Scout / OVR <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="reputation">Public Profile <span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="contractEnd">Fee / Contract <span class="sort-ind"></span></th>
+            <th class="sortable sorted" data-sort="scanScore">Markets &amp; Next Step <span class="sort-ind">▼</span></th>
+          </tr>
+        </thead>
+        <tbody data-el="scanner-tbody"></tbody>
+      </table>
+      <div data-el="scanner-more"></div>
+    </div>
   </section>
 
   <footer>
@@ -696,7 +751,7 @@
     });
 
     function updateSortHeaders() {
-      $$("th.sortable").forEach((th) => {
+      $$("#sec-squad th.sortable").forEach((th) => {
         const isSorted = th.dataset.sort === sortKey;
         th.classList.toggle("sorted", isSorted);
         const ind = th.querySelector(".sort-ind");
@@ -804,7 +859,7 @@
       writeUrlState({ filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
       renderSquad();
     });
-    $$("th.sortable").forEach((th) => {
+    $$("#sec-squad th.sortable").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.dataset.sort;
         if (sortKey === key) sortDir *= -1;
@@ -1239,6 +1294,311 @@
           "No shortlisted targets."
         );
       }
+    })();
+
+    // 10. All-Market Player Scanner (Scouting Lists + Open Markets for Scout Observation)
+    (function renderMarketScanner() {
+      const scanner = DIGEST.marketScanner || {};
+      const allCands = Array.isArray(scanner.candidates) ? scanner.candidates : [];
+      const counts = scanner.counts || {};
+      const neededSlots = Array.isArray(scanner.neededSlots) ? scanner.neededSlots : [];
+      const metaEl = $('[data-el="scanner-meta"]');
+      const channelsHost = $('[data-el="scanner-channels"]');
+      const scopeHost = $('[data-el="scanner-scope"]');
+      const queueBtn = $('[data-el="scanner-queue-btn"]');
+      const copyQueueBtn = $('[data-el="scanner-copy-queue"]');
+      const needsBtn = $('[data-el="scanner-needs-btn"]');
+      const posSelect = $('[data-el="scanner-pos"]');
+      const searchInput = $('[data-el="scanner-search"]');
+      const tbody = $('[data-el="scanner-tbody"]');
+      const moreHost = $('[data-el="scanner-more"]');
+
+      const CHANNEL_DEFS = [
+        { key: "all", label: "All Markets" },
+        { key: "scouted", label: "Scouted Pool" },
+        { key: "shortlist", label: "Shortlist" },
+        { key: "transfer_listed", label: "Transfer Listed" },
+        { key: "free_agent", label: "Free Agents" },
+        { key: "bosman", label: "Bosman" },
+        { key: "loan", label: "Loan Market" },
+        { key: "release_clause", label: "Release Clauses" },
+        { key: "open_market", label: "Open Leads" },
+      ];
+      const MARKET_PILL = {
+        shortlist: ["Shortlist", "b-green"],
+        scouted: ["Scouted", "b-green"],
+        transfer_listed: ["Listed", "b-amber"],
+        free_agent: ["Free Agent", "b-blue"],
+        bosman: ["Bosman", "b-amber"],
+        loan: ["Loan", "b-blue"],
+        release_clause: ["Clause", "b-slate"],
+        open_market: ["Open Lead", "b-blue"],
+      };
+      const SOURCE_LABEL = {
+        report: "Scout report",
+        mission: "Scout mission",
+        met: "Match obs.",
+        known: "Known",
+      };
+
+      const obsStorageKey = `wlf-obs:${club.id || club.name || "club"}:${club.seasonYear || "season"}`;
+      let observedMap = {};
+      try {
+        observedMap = JSON.parse(window.localStorage.getItem(obsStorageKey) || "{}");
+      } catch (_) {}
+      function saveObserved() {
+        try {
+          window.localStorage.setItem(obsStorageKey, JSON.stringify(observedMap));
+        } catch (_) {}
+      }
+
+      let activeChannel = "all";
+      let activeScope = "all";
+      let onlyNeeds = false;
+      let activePos = "ALL";
+      let queryText = "";
+      let scSortKey = "scanScore";
+      let scSortDir = -1;
+      let showAllRows = false;
+      const SCAN_LIMIT = 15;
+
+      const scannedTotal = Number(counts.scannedTotal || 0);
+      const scoutedCount = Number(counts.scouted || 0);
+      const openLeadsCount = Number(counts.needsScoutingCount || allCands.filter((c) => c.needsScouting).length);
+      const needsTxt = neededSlots.length ? ` · Needs: ${neededSlots.join(", ")}` : "";
+      metaEl.textContent = `${scannedTotal.toLocaleString("en-US")} players scanned · ${scoutedCount} scouted · ${openLeadsCount} open leads for observation${needsTxt}`;
+
+      if (neededSlots.length) {
+        needsBtn.style.display = "";
+        needsBtn.textContent = `Fits needs (${neededSlots.join(", ")})`;
+        needsBtn.addEventListener("click", () => {
+          onlyNeeds = !onlyNeeds;
+          needsBtn.classList.toggle("active", onlyNeeds);
+          showAllRows = false;
+          drawScanner();
+        });
+      }
+
+      const channelCounts = { all: allCands.length };
+      for (const def of CHANNEL_DEFS) {
+        if (def.key === "all") continue;
+        channelCounts[def.key] = allCands.filter((c) => (c.markets || []).includes(def.key)).length;
+      }
+      channelsHost.innerHTML = CHANNEL_DEFS.map((def) => {
+        const cnt = channelCounts[def.key] || 0;
+        const cls = def.key === activeChannel ? "btn active" : "btn";
+        return `<button class="${cls}" type="button" data-channel="${esc(def.key)}">${esc(def.label)} (${cnt})</button>`;
+      }).join("");
+
+      function updateQueueUi() {
+        const pinnedIds = Object.keys(observedMap).filter((id) => observedMap[id]);
+        queueBtn.textContent = `To Scout (${pinnedIds.length})`;
+        copyQueueBtn.style.display = pinnedIds.length ? "" : "none";
+      }
+      updateQueueUi();
+
+      function updateScannerHeaders() {
+        $$("#sec-scanner th.sortable").forEach((th) => {
+          const isSorted = th.dataset.sort === scSortKey;
+          th.classList.toggle("sorted", isSorted);
+          const ind = th.querySelector(".sort-ind");
+          if (ind) ind.textContent = isSorted ? (scSortDir === -1 ? "▼" : "▲") : "";
+        });
+      }
+
+      function fmtPot(pot) {
+        if (Array.isArray(pot) && pot.length === 2) return `${pot[0]}–${pot[1]}`;
+        if (pot != null && pot !== "") return String(pot);
+        return "";
+      }
+
+      function drawScanner() {
+        const q = queryText.trim().toLowerCase();
+        const rows = allCands.filter((c) => {
+          if (activeChannel !== "all" && !(c.markets || []).includes(activeChannel)) return false;
+          if (activeScope === "scouted" && !c.scouted) return false;
+          if (activeScope === "open" && !c.needsScouting) return false;
+          if (activeScope === "queue" && !observedMap[c.id]) return false;
+          if (onlyNeeds && !c.fitsNeed) return false;
+          if (activePos !== "ALL" && c.roleGroup !== activePos) return false;
+          if (q) {
+            const hay = `${c.name || ""} ${c.club || ""} ${c.league || ""} ${c.country || ""} ${c.role || ""} ${(c.altRoles || []).join(" ")} ${(c.markets || []).join(" ")}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        rows.sort((a, b) => {
+          const va = a[scSortKey];
+          const vb = b[scSortKey];
+          if (va == null && vb == null) return (b.scanScore || 0) - (a.scanScore || 0);
+          if (va == null) return 1;
+          if (vb == null) return -1;
+          if (typeof va === "number" || typeof vb === "number") {
+            const d = ((Number(va) || 0) - (Number(vb) || 0)) * scSortDir;
+            if (d !== 0) return d;
+          } else {
+            const d = String(va).localeCompare(String(vb)) * scSortDir;
+            if (d !== 0) return d;
+          }
+          return (b.scanScore || 0) - (a.scanScore || 0);
+        });
+
+        updateScannerHeaders();
+        const shouldCap = !showAllRows && rows.length > SCAN_LIMIT;
+        const visible = shouldCap ? rows.slice(0, SCAN_LIMIT) : rows;
+
+        tbody.innerHTML = visible.map((c) => {
+          const isPinned = Boolean(observedMap[c.id]);
+          const needPill = c.fitsNeed ? " " + badge("Need", "b-green", `Fits needed slot: ${(c.matchedNeeds || []).join(", ")}`) : "";
+          const footTxt = c.foot ? ` <span class="t-dim" style="font-size:11.5px">${esc(c.foot)}</span>` : "";
+          const altTxt = (c.altRoles || []).length ? `<span class="scanner-sub">Alt: ${esc(c.altRoles.join(", "))}</span>` : "";
+          const leagueSub = [c.league, c.country].filter(Boolean).join(" · ");
+          const clubCell = `<strong>${esc(c.club || "Free Agent")}</strong>${leagueSub ? `<span class="scanner-sub">${esc(leagueSub)}</span>` : ""}`;
+
+          let ovrCell;
+          if (c.rating != null) {
+            const potTxt = fmtPot(c.potential);
+            const srcTxt = c.scoutSource ? (SOURCE_LABEL[c.scoutSource] || c.scoutSource) : (meta.spoilersIncluded ? "Spoiler" : "Scouted");
+            ovrCell = `<span class="ovr-num ${ovrClass(c.rating, xiAvg)}">${esc(c.rating)}</span>${potTxt ? ` <span class="t-muted">/ ${esc(potTxt)}</span>` : ""}<span class="scanner-sub">${esc(srcTxt)}</span>`;
+          } else {
+            ovrCell = `${badge("Unscouted", "b-blue", "Hidden under fog-of-war — send scout to reveal OVR/POT")}<span class="scanner-sub">Observe to reveal</span>`;
+          }
+
+          const pubParts = [];
+          if (c.reputation != null) pubParts.push(`Rep ${c.reputation}`);
+          if (c.avgRating != null) pubParts.push(`Avg ${c.avgRating}`);
+          if (c.mins > 0) pubParts.push(`${c.mins}m`);
+          const pubSubParts = [];
+          if (c.goals > 0 || c.assists > 0) pubSubParts.push(`${c.goals}G ${c.assists}A`);
+          if (c.caps > 0) pubSubParts.push(`${c.caps} caps`);
+          const pubCell = `${esc(pubParts.join(" · ") || "—")}${pubSubParts.length ? `<span class="scanner-sub">${esc(pubSubParts.join(" · "))}</span>` : ""}`;
+
+          const feeParts = [];
+          if (c.isFreeAgent) feeParts.push('<span class="t-good">Free</span>');
+          else if (c.releaseClauseFee != null) feeParts.push(`Clause ${esc(fmtMoney(c.releaseClauseFee))}`);
+          else if (c.value != null) feeParts.push(esc(fmtMoney(c.value)));
+          else feeParts.push('<span class="t-dim">Masked</span>');
+          const contractSub = c.isFreeAgent
+            ? (c.freeSince ? `Free since ${c.freeSince}` : "Free agent")
+            : (c.contractEnd ? `${c.isExpiring ? "Bosman · " : ""}Ends ${c.contractEnd}` : "—");
+          const feeCell = `${feeParts.join(" ")}<span class="scanner-sub">${esc(contractSub)}</span>`;
+
+          const mktBadges = (c.markets || []).slice(0, 3).map((m) => {
+            const def = MARKET_PILL[m] || [m, "b-slate"];
+            const label = m === "loan" && !c.isLoanListed && c.isLoanOpportunity ? "Loan Lead" : def[0];
+            return badge(label, def[1]);
+          }).join("");
+
+          return `<tr class="${isPinned ? "row-observed" : ""}">
+            <td><input type="checkbox" class="obs-check" data-obs-id="${esc(c.id)}" ${isPinned ? "checked" : ""} aria-label="Pin ${esc(c.name)} to scout observation queue" /></td>
+            <td><strong>${esc(c.name)}</strong>${footTxt}${needPill}${altTxt}</td>
+            <td>${clubCell}</td>
+            <td><span class="role-txt ${roleClass(c.roleGroup)}">${esc(c.role)}</span></td>
+            <td>${esc(c.age != null ? c.age : "—")}</td>
+            <td>${ovrCell}</td>
+            <td>${pubCell}</td>
+            <td>${feeCell}</td>
+            <td><div class="scanner-markets">${mktBadges}</div><div class="scanner-hint">${esc(c.actionHint || "")}</div></td>
+          </tr>`;
+        }).join("") || '<tr><td colspan="9" class="empty-state" style="text-align:center">No market targets match the current filters.</td></tr>';
+
+        tbody.querySelectorAll(".obs-check").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const pid = cb.dataset.obsId;
+            if (cb.checked) observedMap[pid] = true;
+            else delete observedMap[pid];
+            saveObserved();
+            updateQueueUi();
+            const tr = cb.closest("tr");
+            if (tr) tr.classList.toggle("row-observed", cb.checked);
+            if (activeScope === "queue") drawScanner();
+          });
+        });
+
+        if (rows.length > SCAN_LIMIT) {
+          moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-scanner">${
+            showAllRows ? "Show fewer targets" : `Show all ${rows.length} matching targets`
+          }</button>`;
+          moreHost.querySelector('[data-el="toggle-scanner"]').addEventListener("click", () => {
+            showAllRows = !showAllRows;
+            drawScanner();
+          });
+        } else {
+          moreHost.innerHTML = "";
+        }
+      }
+
+      channelsHost.querySelectorAll("[data-channel]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          channelsHost.querySelectorAll("[data-channel]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          activeChannel = btn.dataset.channel;
+          showAllRows = false;
+          drawScanner();
+        });
+      });
+
+      scopeHost.querySelectorAll("[data-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          scopeHost.querySelectorAll("[data-scope]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          activeScope = btn.dataset.scope;
+          showAllRows = false;
+          drawScanner();
+        });
+      });
+
+      posSelect.addEventListener("change", () => {
+        activePos = posSelect.value;
+        showAllRows = false;
+        drawScanner();
+      });
+
+      searchInput.addEventListener("input", () => {
+        queryText = searchInput.value;
+        showAllRows = false;
+        drawScanner();
+      });
+
+      $$("#sec-scanner th.sortable").forEach((th) => {
+        th.addEventListener("click", () => {
+          const key = th.dataset.sort;
+          if (scSortKey === key) scSortDir *= -1;
+          else {
+            scSortKey = key;
+            scSortDir = (key === "name" || key === "club" || key === "role" || key === "contractEnd") ? 1 : -1;
+          }
+          drawScanner();
+        });
+      });
+
+      copyQueueBtn.addEventListener("click", () => {
+        const pinned = allCands.filter((c) => observedMap[c.id]);
+        if (!pinned.length) return;
+        const text = pinned
+          .map((c) => `${c.name} (${c.role}, ${c.age != null ? c.age + "yo" : "?"}) — ${c.club || "Free Agent"} [${(c.markets || []).join(", ")}] -> ${c.actionHint}`)
+          .join("\n");
+        const finishCopy = () => {
+          const prev = copyQueueBtn.textContent;
+          copyQueueBtn.textContent = "Copied!";
+          setTimeout(() => { copyQueueBtn.textContent = prev; }, 1400);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(finishCopy).catch(() => {});
+        } else {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          try { document.execCommand("copy"); finishCopy(); } catch (_) {}
+          document.body.removeChild(area);
+        }
+      });
+
+      drawScanner();
     })();
   }
 

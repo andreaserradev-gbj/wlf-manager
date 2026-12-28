@@ -555,6 +555,133 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
             self.assertTrue(js_res["ok"], msg=js_res)
             self.assertEqual(js_res["digest"], py_digest)
 
+    def test_parity_market_scanner_all_markets_and_fog_of_war(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        career["teams"][0]["reputation"] = 70.0
+        career["teams"][0]["scoutPackage"] = "WORLD"
+        career["teams"].append(
+            {"id": "t3", "name": "Giant FC", "country": "ENG", "leagueId": "lg1", "reputation": 85.0}
+        )
+        career["playersMap"]["t2"] = [
+            {
+                "id": "m_scouted",
+                "name": "Scouted RB",
+                "age": 24,
+                "role": "DR",
+                "rating": 75,
+                "potential": 82,
+                "potentialBand": [76, 84],
+                "wage": 600,
+                "value": 900_000,
+                "reputation": 72.0,
+                "contractEnd": "2028-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 880,
+                "averageRating": 7.1,
+            },
+            {
+                "id": "m_tlisted",
+                "name": "Listed RB",
+                "age": 25,
+                "role": "RB",
+                "rating": 78,
+                "potential": 83,
+                "wage": 700,
+                "value": 1_100_000,
+                "reputation": 73.0,
+                "isTransferListed": True,
+                "transferRequest": True,
+                "contractEnd": "2027-06-30",
+                "matchesPlayed": 8,
+                "seasonMinutes": 620,
+                "averageRating": 7.2,
+            },
+            {
+                "id": "m_clause_open",
+                "name": "Clause Mid",
+                "age": 23,
+                "role": "CM",
+                "rating": 74,
+                "potential": 80,
+                "wage": 450,
+                "value": 1_500_000,
+                "reputation": 71.5,
+                "releaseClause": {"fee": 1_100_000},
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 9,
+                "seasonMinutes": 780,
+                "averageRating": 7.35,
+            },
+            {
+                "id": "m_open_gem",
+                "name": "Open Gem",
+                "age": 22,
+                "role": "DC",
+                "altRoles": ["RB"],
+                "rating": 74,
+                "potential": 82,
+                "wage": 400,
+                "value": 1_300_000,
+                "reputation": 72.0,
+                "contractEnd": "2029-06-30",
+                "matchesPlayed": 10,
+                "seasonMinutes": 900,
+                "goals": 2,
+                "assists": 3,
+                "averageRating": 7.5,
+            },
+        ]
+        career["playersMap"]["t3"] = [
+            {
+                "id": "m_loan_opp",
+                "name": "Loan Prospect",
+                "age": 20,
+                "role": "RB",
+                "rating": 73,
+                "potential": 89,
+                "wage": 800,
+                "value": 4_000_000,
+                "reputation": 74.0,
+                "contractEnd": "2030-06-30",
+                "matchesPlayed": 1,
+                "seasonMinutes": 60,
+            }
+        ]
+        career["shortlist"] = ["m_tlisted"]
+        career["watchLists"] = [{"name": "Priority", "ids": ["m_scouted"]}]
+        career["scouting"] = {
+            "known": {
+                "fa1": True,
+                "m_scouted": {"since": "2026-09-01", "report": True, "reportedOn": "2026-09-10"},
+            },
+            "assignments": [{"id": "a1", "country": "ENG", "done": True, "scannedIds": ["m_scouted"]}],
+        }
+        career["freeAgents"][0]["reputation"] = 69.0
+        career["freeAgents"][1]["reputation"] = 70.5
+        career["freeAgents"][1]["caps"] = 10
+
+        raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+        for include_spoilers in (False, True):
+            with self.subTest(include_spoilers=include_spoilers):
+                with tempfile.TemporaryDirectory() as tmp:
+                    p = Path(tmp) / "market_scan.wlf"
+                    p.write_bytes(raw_gz)
+                    py_digest = extract_wlf.extract_digest(
+                        p, include_spoilers=include_spoilers, redact=False
+                    )
+                    js_res = self._run_js_extract(
+                        raw_gz,
+                        extract_options={
+                            "includeSpoilers": include_spoilers,
+                            "redact": False,
+                            "savePath": str(p),
+                        },
+                    )
+                    self.assertTrue(js_res["ok"], msg=js_res)
+                    self.assertEqual(js_res["digest"], py_digest)
+                    self.assertGreaterEqual(len(js_res["digest"]["marketScanner"]["candidates"]), 6)
+
     def test_digest_json_passthrough_and_default_browser_source(self) -> None:
         sample = make_sample_save()
         with tempfile.TemporaryDirectory() as tmp:
