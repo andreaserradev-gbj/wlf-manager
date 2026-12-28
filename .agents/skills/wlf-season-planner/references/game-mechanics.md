@@ -56,10 +56,12 @@ Concise, community-maintained reference for **World League Football** (Steam App
 ## 5. Economy, Facilities & Sponsors
 
 - **Five club facilities (`facilities.levels`):** `TRAINING`, `COACHING`, `MEDICAL`, `SCOUTING`, `ACADEMY`. The save tracks per-season impact (`injuryDays`, `youngGrowth`, `decline`, `energy`).
-- **Financial guardrails:**
+- **Financial guardrails & cash flow:**
   - Keep annual wages healthy relative to estimated revenue (flag above `~55%`).
-  - Maintain a cash buffer of at least **8 weeks of wages** before paying upfront transfer fees.
-  - Account for scheduled transfer instalments (`payables`) and weekly `bankLoan` repayments.
+  - Maintain a cash buffer of at least **8 weeks of wages** before paying upfront transfer fees, and track weekly net burn (`finances.cashFlow.runwayWeeks < 26` warns of tight runway) plus `parachuteWeekly` cliffs when `parachuteSeasons <= 1`.
+  - Account for scheduled transfer instalments (`payables`), weekly `bankLoan` repayments, active facility/stadium construction (`finances.projects`, including temporarily closed seats), and `finances.sellOns` (incoming windfalls on former players vs outgoing cuts owed on current players).
+  - Audit `extraSponsors` (`back`, `sleeve`, `shorts`, `training`, `travel`), `standDeals`, `stadiumNameDeal`, and `kitMaker` for empty slots or deals in their final year (`years <= 1`).
+- **Club climate & federation sanctions:** Track `clubClimate.supporters` (`anger >= 75%`, `winless >= 5`) and `clubClimate.federation` (`reports >= 3`, fines, `closedStand`/`closedDoors`, and `crowdPending` hearings).
 - **Stadium & pricing:** WLF has steep local ticket-price elasticity tied to the league's baseline price. Compare `ticketPrice` against same-league peers and `lastSeasonAttendance.sellouts` (not just `avgFillPct`):
   - Only raise prices when actually capacity-constrained (`sellouts >= 3` or `avgFillPct >= 96%`), and **always verify** against the live per-match revenue preview (`Stadium → Pricing`).
   - If `ticketPrice` is already `> 10%` above the league peer median with `0` sellouts, **lowering** closer to peers often increases total matchday gate income dramatically.
@@ -72,6 +74,7 @@ Concise, community-maintained reference for **World League Football** (Steam App
 
 - **Ability points (`manager.skills`):** Earned from starting points, coaching licences (`LICENCE_C`, `LICENCE_B`, `LICENCE_A`, youth/keeper courses), meeting board targets (`TARGET_MET`), and trophies (`TITLE`).
 - **10-ability cap & skill tree branches:** Active manager abilities are capped at **10** (`10/10` in-game) across the skill tree branches (`A`, `B`, `C`, `D`, `F`). Once 10 abilities are taken, additional earned points do not grant extra spendable slots (`freePoints = 0`). Before the cap, check `manager.skills.freePoints` so earned points don't sit idle.
+- **Backroom crew & courses:** Track `manager.crew.freeCrewPoints` (`sum(earned) - sum(seats)`) so earned specialist seats (`FITNESS`, `ANALYSIS`, `ACADEMY`, `SET_PIECES`) don't sit unallocated, and check `manager.courses.running` so coaching licences and specialist courses stay active until complete.
 
 ---
 

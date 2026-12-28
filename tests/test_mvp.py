@@ -764,6 +764,114 @@ class TestWlfMvp(unittest.TestCase):
         self.assertIn("Loan Army", html_out)
         self.assertIn("Shortlist Tracker", html_out)
 
+    def test_wave3_cashflow_sellons_sponsors_projects_climate_and_manager(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        team = career["teams"][0]
+
+        # Tight weekly cash burn (cash=1.5M, netProfit=-100k/wk -> 15 weeks runway < 26)
+        career["weekInProgress"] = {
+            "totalIncome": 50_000,
+            "totalExpense": 150_000,
+            "netProfit": -100_000,
+            "operatingCosts": 80_000,
+            "playerWages": 50_000,
+            "loanPayment": 20_000,
+            "merchandiseRevenue": 10_000,
+            "tvAndSponsorRevenue": 40_000,
+        }
+        team["cashBook"] = {
+            "m": [
+                [202609, 1, 1, {"w": -200_000, "g": 120_000, "b": 100_000, "ti": 50_000, "to": -10_000}],
+            ]
+        }
+        team["parachuteWeekly"] = 45_000
+        team["parachuteSeasons"] = 1
+
+        # Sell-on clauses: 1 incoming windfall (former player at t2), 1 outgoing cut owed on p10
+        career["sellOns"] = [
+            {"id": "so1", "holder": "t1", "club": "t2", "playerId": "opp1", "share": 0.2},
+            {"id": "so2", "holder": "t2", "club": "t1", "playerId": "p10", "share": 0.15},
+        ]
+        career["playersMap"]["t2"][0]["value"] = 2_000_000
+
+        # Granular commercial sponsors (1 empty slot + 2 deals expiring) & active projects
+        team["extraSponsors"] = {
+            "back": {"name": "BackCo", "years": 1},
+            "sleeve": {"name": "SleeveCo", "years": 2},
+            "shorts": None,
+            "training": {"name": "TrainCo", "years": 1},
+            "travel": {"name": "TravelCo", "years": 3},
+        }
+        team["facilities"] = {
+            "levels": {"TRAINING": 4},
+            "fund": 300_000,
+            "project": {"kind": "TRAINING", "level": 5, "ready": "2026-12-15"},
+        }
+        team["growth"]["project"] = {"kind": "STAND", "seats": 3000, "closed": 2500, "ready": "2027-07-01"}
+
+        # Club climate (supporter anger + federation reports + pending crowd case)
+        team["supporters"] = {"anger": 84.6, "board": -20.0, "manager": 45.2, "winless": 6, "form": "LLLLD"}
+        team["federation"] = {
+            "reports": 3,
+            "closedStand": 0,
+            "closedDoors": 0,
+            "records": [{"date": "2026-09-10", "fine": 6500}],
+        }
+        career["crowdPending"] = [{"teamId": "t1", "date": "2026-10-14", "level": "A"}]
+
+        # Manager crew seats (1 unspent), idle course slot, academy deep
+        career["manager"]["crew"] = {
+            "earned": [{"reason": "START", "points": 3}, {"reason": "LICENCE_C", "points": 1}],
+            "seats": {"FITNESS": 2, "ANALYSIS": 1},
+        }
+        career["manager"]["courses"] = {"done": [{"id": "MEDIA"}], "running": []}
+        career["manager"]["licence"] = {"level": "A"}
+        team["academy"]["deep"] = {"prestige": 65, "school": {"id": "HYBRID", "level": 3}, "specialists": [{"role": "TECH"}], "activeArcs": []}
+        team["academy"]["partners"] = [{"town": "123", "since": 2025}]
+
+        path = self.save_path.parent / "wave3.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path)
+
+        # Cash flow & parachute
+        self.assertEqual(d["finances"]["cashFlow"]["weeklyNet"], -100_000)
+        self.assertEqual(d["finances"]["cashFlow"]["runwayWeeks"], 15)
+        self.assertEqual(d["finances"]["cashFlow"]["monthlyHistory"][0]["net"], 60_000)
+        eflags = "\n".join(d["finances"]["economyFlags"])
+        self.assertIn("Cash Runway Tight", eflags)
+        self.assertIn("Parachute Payment Cliff", eflags)
+        self.assertIn("Empty Commercial Slots: shorts", eflags)
+        self.assertIn("Sponsors Expiring Soon: 2 deal(s)", eflags)
+        self.assertIn("Stadium Works: 2,500 seats closed", eflags)
+
+        # Sell-ons & projects
+        self.assertEqual(d["finances"]["sellOns"]["incoming"][0]["estWindfall"], 400_000)
+        self.assertEqual(d["finances"]["sellOns"]["outgoing"][0]["sharePct"], 15.0)
+        self.assertEqual(d["finances"]["projects"]["facility"]["kind"], "TRAINING")
+
+        # Club climate
+        cflags = "\n".join(d["clubClimate"]["flags"])
+        self.assertIn("Supporter Pressure High: anger 85%", cflags)
+        self.assertIn("Federation Sanctions Risk: 3 report(s), 1 pending case(s)", cflags)
+        self.assertEqual(d["clubClimate"]["federation"]["seasonFines"], 6500)
+
+        # Manager crew, courses & academy deep
+        self.assertEqual(d["manager"]["crew"]["freeCrewPoints"], 1)
+        action_ids = {a["id"] for a in d["actionItems"]}
+        self.assertIn("mgr:free-crew-points", action_ids)
+        self.assertIn("mgr:idle-course", action_ids)
+        self.assertIn("club:fan-anger", action_ids)
+        self.assertIn("club:federation-sanction", action_ids)
+        self.assertEqual(d["youth"]["academyDeep"]["satellitePartnersCount"], 1)
+
+        # HTML renders Sell-On Clauses and Active works cleanly
+        html_out = render_dashboard.render_html(d)
+        self.assertIn("Active Sell-On Clauses", html_out)
+        self.assertIn("Weekly cash flow", html_out)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

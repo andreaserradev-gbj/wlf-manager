@@ -620,6 +620,7 @@ section {
 }
 
 .check-cat.cat-growth  { color: var(--slate-blue); }
+.check-cat.cat-club    { color: var(--vermilion); }
 .check-cat.cat-economy,
 .check-cat.cat-contract,
 .check-cat.cat-market  { color: var(--brass); }

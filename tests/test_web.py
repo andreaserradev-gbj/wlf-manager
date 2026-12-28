@@ -487,6 +487,74 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
             self.assertTrue(js_res["ok"], msg=js_res)
             self.assertEqual(js_res["digest"], py_digest)
 
+    def test_parity_wave3_cashflow_sellons_climate_and_manager(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        team = career["teams"][0]
+        career["weekInProgress"] = {
+            "totalIncome": 50_000,
+            "totalExpense": 150_000,
+            "netProfit": -100_000,
+            "operatingCosts": 80_000,
+            "playerWages": 50_000,
+            "loanPayment": 20_000,
+            "merchandiseRevenue": 10_000,
+            "tvAndSponsorRevenue": 40_000,
+        }
+        team["cashBook"] = {
+            "m": [
+                [202609, 1, 1, {"w": -200_000, "g": 120_000, "b": 100_000, "ti": 50_000, "to": -10_000}],
+            ]
+        }
+        team["parachuteWeekly"] = 45_000
+        team["parachuteSeasons"] = 1
+        career["sellOns"] = [
+            {"id": "so1", "holder": "t1", "club": "t2", "playerId": "opp1", "share": 0.2},
+            {"id": "so2", "holder": "t2", "club": "t1", "playerId": "p10", "share": 0.15},
+        ]
+        career["playersMap"]["t2"][0]["value"] = 2_000_000
+        team["extraSponsors"] = {
+            "back": {"name": "BackCo", "years": 1},
+            "sleeve": {"name": "SleeveCo", "years": 2},
+            "shorts": None,
+            "training": {"name": "TrainCo", "years": 1},
+            "travel": {"name": "TravelCo", "years": 3},
+        }
+        team["facilities"] = {
+            "levels": {"TRAINING": 4},
+            "fund": 300_000,
+            "project": {"kind": "TRAINING", "level": 5, "ready": "2026-12-15"},
+        }
+        team["growth"]["project"] = {"kind": "STAND", "seats": 3000, "closed": 2500, "ready": "2027-07-01"}
+        team["supporters"] = {"anger": 84.6, "board": -20.0, "manager": 45.2, "winless": 6, "form": "LLLLD"}
+        team["federation"] = {
+            "reports": 3,
+            "closedStand": 0,
+            "closedDoors": 0,
+            "records": [{"date": "2026-09-10", "fine": 6500}],
+        }
+        career["crowdPending"] = [{"teamId": "t1", "date": "2026-10-14", "level": "A"}]
+        career["manager"]["crew"] = {
+            "earned": [{"reason": "START", "points": 3}, {"reason": "LICENCE_C", "points": 1}],
+            "seats": {"FITNESS": 2, "ANALYSIS": 1},
+        }
+        career["manager"]["courses"] = {"done": [{"id": "MEDIA"}], "running": []}
+        career["manager"]["licence"] = {"level": "A"}
+        team["academy"]["deep"] = {"prestige": 65, "school": {"id": "HYBRID", "level": 3}, "specialists": [{"role": "TECH"}], "activeArcs": []}
+        team["academy"]["partners"] = [{"town": "123", "since": 2025}]
+
+        raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "wave3.wlf"
+            save_path.write_bytes(raw_gz)
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["digest"], py_digest)
+
     def test_digest_json_passthrough_and_default_browser_source(self) -> None:
         sample = make_sample_save()
         with tempfile.TemporaryDirectory() as tmp:
