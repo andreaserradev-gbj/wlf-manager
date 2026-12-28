@@ -992,6 +992,535 @@ def build_standings_and_fixtures(
     return league_standings, recent_results[:10], upcoming[:6], next_match_preview
 
 
+def _make_split_bucket() -> dict[str, Any]:
+    return {
+        "P": 0,
+        "W": 0,
+        "D": 0,
+        "L": 0,
+        "GF": 0,
+        "GA": 0,
+        "xGF": 0.0,
+        "xGA": 0.0,
+        "xgMatches": 0,
+    }
+
+
+def _finalize_split_bucket(raw: dict[str, Any]) -> dict[str, Any]:
+    p = raw["P"]
+    ppg = round((raw["W"] * 3 + raw["D"]) / p, 2) if p > 0 else 0.0
+    has_xg = raw["xgMatches"] > 0
+    xgf = round(raw["xGF"], 2) if has_xg else None
+    xga = round(raw["xGA"], 2) if has_xg else None
+    ga_diff = round(raw["GA"] - raw["xGA"], 2) if has_xg else None
+    return {
+        "P": p,
+        "W": raw["W"],
+        "D": raw["D"],
+        "L": raw["L"],
+        "GF": raw["GF"],
+        "GA": raw["GA"],
+        "xGF": xgf,
+        "xGA": xga,
+        "gaDiff": ga_diff,
+        "ppg": ppg,
+    }
+
+
+def analyze_season_performance(
+    career: dict[str, Any],
+    user_team_id: str,
+    user_league_id: str | None,
+    teams_by_id: dict[str, dict[str, Any]],
+    players_map: dict[str, list[dict[str, Any]]],
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Build league-wide xG, shot-stopping, home/away, tier-split, and formation diagnostics."""
+    if not user_league_id:
+        return None, []
+
+    standings_acc: dict[str, dict[str, Any]] = {}
+    team_shots_acc: dict[str, dict[str, int]] = {}
+    user_fixtures: list[dict[str, Any]] = []
+
+    for fx in career.get("fixtures", []):
+        if not isinstance(fx, dict) or fx.get("played") is not True:
+            continue
+        if fx.get("leagueId") != user_league_id:
+            continue
+        home_id = fx.get("homeTeamId") or fx.get("homeId")
+        away_id = fx.get("awayTeamId") or fx.get("awayId")
+        if not home_id or not away_id:
+            continue
+
+        home_score, away_score, home_xg, away_xg = _parse_fixture_score_xg(fx)
+        h_stats = _safe_dict(fx, "homeStats")
+        a_stats = _safe_dict(fx, "awayStats")
+
+        for side_id, gf, ga, xgf, xga, opp_stats in (
+            (home_id, home_score, away_score, home_xg, away_xg, a_stats),
+            (away_id, away_score, home_score, away_xg, home_xg, h_stats),
+        ):
+            row = standings_acc.setdefault(
+                side_id,
+                {
+                    "teamId": side_id,
+                    "team": teams_by_id.get(side_id, {}).get("name", side_id),
+                    "P": 0,
+                    "W": 0,
+                    "D": 0,
+                    "L": 0,
+                    "GF": 0,
+                    "GA": 0,
+                    "PTS": 0,
+                    "xGF": 0.0,
+                    "xGA": 0.0,
+                    "xgMatches": 0,
+                },
+            )
+            row["P"] += 1
+            row["GF"] += gf
+            row["GA"] += ga
+            if xgf is not None and xga is not None:
+                row["xGF"] = round(row["xGF"] + xgf, 2)
+                row["xGA"] = round(row["xGA"] + xga, 2)
+                row["xgMatches"] += 1
+            if gf > ga:
+                row["W"] += 1
+                row["PTS"] += 3
+            elif gf == ga:
+                row["D"] += 1
+                row["PTS"] += 1
+            else:
+                row["L"] += 1
+
+            opp_sot = opp_stats.get("shotsOnTarget")
+            if isinstance(opp_sot, (int, float)):
+                tshot = team_shots_acc.setdefault(side_id, {"ga": 0, "sot": 0})
+                tshot["ga"] += ga
+                tshot["sot"] += int(opp_sot)
+
+        if home_id == user_team_id or away_id == user_team_id:
+            user_fixtures.append(fx)
+
+    if not user_fixtures or user_team_id not in standings_acc:
+        return None, []
+
+    user_fixtures.sort(
+        key=lambda x: (
+            x.get("date") or "",
+            x.get("matchday") if isinstance(x.get("matchday"), int) else 0,
+            x.get("id") or "",
+        )
+    )
+
+    standings_rows = list(standings_acc.values())
+    standings_rows.sort(key=lambda s: (-s["PTS"], -(s["GF"] - s["GA"]), -s["GF"], s["team"]))
+    rank_by_team: dict[str, int] = {}
+    for idx, row in enumerate(standings_rows, 1):
+        rank_by_team[row["teamId"]] = idx
+
+    league_size = len(standings_rows)
+    user_row = standings_acc[user_team_id]
+    actual_rank = rank_by_team.get(user_team_id)
+    has_xg = user_row["xgMatches"] > 0
+
+    xgd_rank: int | None = None
+    xgf_rank: int | None = None
+    xga_rank: int | None = None
+    if has_xg:
+        xg_teams = [r for r in standings_rows if r["xgMatches"] > 0]
+        by_xgd = sorted(xg_teams, key=lambda r: (-(r["xGF"] - r["xGA"]), -r["xGF"], r["team"]))
+        by_xgf = sorted(xg_teams, key=lambda r: (-r["xGF"], r["team"]))
+        by_xga = sorted(xg_teams, key=lambda r: (r["xGA"], r["team"]))
+        xgd_rank = next((i for i, r in enumerate(by_xgd, 1) if r["teamId"] == user_team_id), None)
+        xgf_rank = next((i for i, r in enumerate(by_xgf, 1) if r["teamId"] == user_team_id), None)
+        xga_rank = next((i for i, r in enumerate(by_xga, 1) if r["teamId"] == user_team_id), None)
+
+    # League save rate comparison (1 = best save rate)
+    sr_entries: list[tuple[float, str]] = []
+    for tid, st in team_shots_acc.items():
+        if st["sot"] > 0:
+            sr = ((st["sot"] - st["ga"]) / st["sot"]) * 100.0
+            sr_entries.append((sr, tid))
+    sr_entries.sort(key=lambda item: (-item[0], standings_acc.get(item[1], {}).get("team", item[1])))
+    save_rate_rank = next((i for i, (_, tid) in enumerate(sr_entries, 1) if tid == user_team_id), None)
+    league_avg_sr = (
+        round(sum(sr for sr, _ in sr_entries) / len(sr_entries), 1)
+        if sr_entries
+        else None
+    )
+
+    user_squad = players_map.get(user_team_id) or []
+    user_gks = [
+        p for p in user_squad
+        if isinstance(p, dict) and p.get("id") and role_group(role_code(p)) == "GK"
+    ]
+    gk_acc: dict[str, dict[str, Any]] = {}
+
+    home_bucket = _make_split_bucket()
+    away_bucket = _make_split_bucket()
+    tier_cut_1 = (league_size + 2) // 3
+    tier_cut_2 = (2 * league_size + 2) // 3
+    tier_buckets = {
+        "top": {"label": f"Top {tier_cut_1}", "P": 0, "W": 0, "D": 0, "L": 0},
+        "mid": {"label": f"Mid (#{tier_cut_1 + 1}-#{tier_cut_2})", "P": 0, "W": 0, "D": 0, "L": 0},
+        "bottom": {"label": f"Bottom {league_size - tier_cut_2}", "P": 0, "W": 0, "D": 0, "L": 0},
+    }
+
+    form_acc: dict[str, dict[str, Any]] = {}
+    prev_form: str | None = None
+    switch_count = 0
+
+    longest_win = cur_win = 0
+    longest_unbeaten = cur_unbeaten = 0
+    longest_winless = cur_winless = 0
+    blown_leads = 0
+    won_xg_no_win = 0
+    won_xg_lost = 0
+    late_goals_conceded = 0
+    total_goal_events_conceded = 0
+
+    shots_for = shots_against = sot_for = sot_against = 0
+    ga_with_stats = 0
+    poss_sum = 0.0
+    poss_count = 0
+
+    for fx in user_fixtures:
+        home_id = fx.get("homeTeamId") or fx.get("homeId")
+        away_id = fx.get("awayTeamId") or fx.get("awayId")
+        is_home = home_id == user_team_id
+        side_key = "home" if is_home else "away"
+        opp_id = away_id if is_home else home_id
+
+        home_score, away_score, home_xg, away_xg = _parse_fixture_score_xg(fx)
+        gf, ga = (home_score, away_score) if is_home else (away_score, home_score)
+        xgf, xga = (home_xg, away_xg) if is_home else (away_xg, home_xg)
+        res = "W" if gf > ga else ("D" if gf == ga else "L")
+
+        if res == "W":
+            cur_win += 1
+            cur_unbeaten += 1
+            cur_winless = 0
+        elif res == "D":
+            cur_win = 0
+            cur_unbeaten += 1
+            cur_winless += 1
+        else:
+            cur_win = 0
+            cur_unbeaten = 0
+            cur_winless += 1
+        if cur_win > longest_win:
+            longest_win = cur_win
+        if cur_unbeaten > longest_unbeaten:
+            longest_unbeaten = cur_unbeaten
+        if cur_winless > longest_winless:
+            longest_winless = cur_winless
+
+        if xgf is not None and xga is not None and (xgf - xga) >= 0.3 and res != "W":
+            won_xg_no_win += 1
+            if res == "L":
+                won_xg_lost += 1
+
+        bucket = home_bucket if is_home else away_bucket
+        bucket["P"] += 1
+        bucket[res] += 1
+        bucket["GF"] += gf
+        bucket["GA"] += ga
+        if xgf is not None and xga is not None:
+            bucket["xGF"] = round(bucket["xGF"] + xgf, 2)
+            bucket["xGA"] = round(bucket["xGA"] + xga, 2)
+            bucket["xgMatches"] += 1
+
+        opp_rank = rank_by_team.get(opp_id) if opp_id else None
+        if opp_rank is not None and league_size >= 6:
+            t_key = "top" if opp_rank <= tier_cut_1 else ("mid" if opp_rank <= tier_cut_2 else "bottom")
+            tier_buckets[t_key]["P"] += 1
+            tier_buckets[t_key][res] += 1
+
+        # Match stats + per-GK attribution
+        h_stats = _safe_dict(fx, "homeStats")
+        a_stats = _safe_dict(fx, "awayStats")
+        us_s = h_stats if is_home else a_stats
+        opp_s = a_stats if is_home else h_stats
+        if us_s and opp_s:
+            us_sh = us_s.get("shots")
+            opp_sh = opp_s.get("shots")
+            us_sot = us_s.get("shotsOnTarget")
+            opp_sot = opp_s.get("shotsOnTarget")
+            if isinstance(us_sh, (int, float)):
+                shots_for += int(us_sh)
+            if isinstance(opp_sh, (int, float)):
+                shots_against += int(opp_sh)
+            if isinstance(us_sot, (int, float)):
+                sot_for += int(us_sot)
+            if isinstance(opp_sot, (int, float)):
+                sot_against += int(opp_sot)
+                ga_with_stats += ga
+            poss_val = us_s.get("possession")
+            if isinstance(poss_val, (int, float)):
+                poss_sum += float(poss_val)
+                poss_count += 1
+
+        ratings_map = _safe_dict(fx, "playerRatings")
+        minutes_map = _safe_dict(fx, "playerMinutes")
+        opp_sot_val = opp_s.get("shotsOnTarget") if opp_s else None
+        for gk in user_gks:
+            gid = gk["id"]
+            played_gk = (gid in ratings_map) or (isinstance(minutes_map.get(gid), (int, float)) and minutes_map[gid] > 0)
+            if not played_gk:
+                continue
+            grec = gk_acc.setdefault(
+                gid,
+                {
+                    "playerId": gid,
+                    "name": gk.get("name", gid),
+                    "rating": gk.get("rating"),
+                    "matches": 0,
+                    "ga": 0,
+                    "xGA": 0.0,
+                    "xgMatches": 0,
+                    "sotAgainst": 0,
+                    "gaWithStats": 0,
+                    "ratSum": 0.0,
+                    "ratCount": 0,
+                },
+            )
+            grec["matches"] += 1
+            grec["ga"] += ga
+            if xga is not None:
+                grec["xGA"] = round(grec["xGA"] + xga, 2)
+                grec["xgMatches"] += 1
+            if isinstance(opp_sot_val, (int, float)):
+                grec["sotAgainst"] += int(opp_sot_val)
+                grec["gaWithStats"] += ga
+            rval = ratings_map.get(gid)
+            if isinstance(rval, (int, float)):
+                grec["ratSum"] += float(rval)
+                grec["ratCount"] += 1
+
+        # Events: blown leads & late goals conceded (>= 75')
+        events = fx.get("events")
+        if isinstance(events, list):
+            my_g = 0
+            opp_g = 0
+            led = False
+            for ev in events:
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("type") in ("GOAL", "PENALTY_GOAL", "OWN_GOAL"):
+                    if ev.get("teamId") == user_team_id:
+                        my_g += 1
+                        if my_g > opp_g:
+                            led = True
+                    else:
+                        opp_g += 1
+                        total_goal_events_conceded += 1
+                        minute = ev.get("minute")
+                        if isinstance(minute, (int, float)) and minute >= 75:
+                            late_goals_conceded += 1
+            if led and res != "W":
+                blown_leads += 1
+
+        # Formation tracking (openingBoard[side].withBall -> shapes[side])
+        ob_side = _safe_dict(_safe_dict(fx, "openingBoard"), side_key)
+        shapes_raw = _safe_dict(fx, "shapes")
+        shape = ob_side.get("withBall") or shapes_raw.get(side_key)
+        if isinstance(shape, str) and shape:
+            if prev_form is not None and shape != prev_form:
+                switch_count += 1
+            prev_form = shape
+            fb = form_acc.setdefault(shape, _make_split_bucket())
+            fb["P"] += 1
+            fb[res] += 1
+            fb["GF"] += gf
+            fb["GA"] += ga
+            if xgf is not None and xga is not None:
+                fb["xGF"] = round(fb["xGF"] + xgf, 2)
+                fb["xGA"] = round(fb["xGA"] + xga, 2)
+                fb["xgMatches"] += 1
+
+    goalkeepers_out: list[dict[str, Any]] = []
+    for grec in sorted(gk_acc.values(), key=lambda g: (-g["matches"], g["name"])):
+        has_gk_xg = grec["xgMatches"] > 0
+        sr_val = (
+            round(((grec["sotAgainst"] - grec["gaWithStats"]) / grec["sotAgainst"]) * 100.0, 1)
+            if grec["sotAgainst"] > 0
+            else None
+        )
+        goalkeepers_out.append({
+            "playerId": grec["playerId"],
+            "name": grec["name"],
+            "rating": grec["rating"],
+            "matches": grec["matches"],
+            "ga": grec["ga"],
+            "xGA": round(grec["xGA"], 2) if has_gk_xg else None,
+            "gaDiff": round(grec["ga"] - grec["xGA"], 2) if has_gk_xg else None,
+            "sotAgainst": grec["sotAgainst"],
+            "saveRatePct": sr_val,
+            "avgRating": round(grec["ratSum"] / grec["ratCount"], 2) if grec["ratCount"] > 0 else None,
+        })
+
+    formations_out: list[dict[str, Any]] = []
+    for shape, fb in sorted(form_acc.items(), key=lambda item: (-item[1]["P"], item[0])):
+        fin_fb = _finalize_split_bucket(fb)
+        formations_out.append({
+            "formation": shape,
+            "matches": fin_fb["P"],
+            "W": fin_fb["W"],
+            "D": fin_fb["D"],
+            "L": fin_fb["L"],
+            "ppg": fin_fb["ppg"],
+            "GF": fin_fb["GF"],
+            "GA": fin_fb["GA"],
+            "xGF": fin_fb["xGF"],
+            "xGA": fin_fb["xGA"],
+            "gaDiff": fin_fb["gaDiff"],
+        })
+
+    home_fin = _finalize_split_bucket(home_bucket)
+    away_fin = _finalize_split_bucket(away_bucket)
+
+    vs_tiers_out: dict[str, Any] | None = None
+    if league_size >= 6:
+        vs_tiers_out = {}
+        for k in ("top", "mid", "bottom"):
+            tb = tier_buckets[k]
+            p = tb["P"]
+            vs_tiers_out[k] = {
+                "label": tb["label"],
+                "P": p,
+                "W": tb["W"],
+                "D": tb["D"],
+                "L": tb["L"],
+                "ppg": round((tb["W"] * 3 + tb["D"]) / p, 2) if p > 0 else 0.0,
+            }
+
+    save_rate_pct = (
+        round(((sot_against - ga_with_stats) / sot_against) * 100.0, 1)
+        if sot_against > 0
+        else None
+    )
+    avg_poss = round(poss_sum / poss_count, 1) if poss_count > 0 else None
+
+    gf_total = user_row["GF"]
+    ga_total = user_row["GA"]
+    xgf_total = round(user_row["xGF"], 2) if has_xg else None
+    xga_total = round(user_row["xGA"], 2) if has_xg else None
+    gf_diff = round(gf_total - user_row["xGF"], 2) if has_xg else None
+    ga_diff = round(ga_total - user_row["xGA"], 2) if has_xg else None
+    xgd_val = round(user_row["xGF"] - user_row["xGA"], 2) if has_xg else None
+
+    perf_flags: list[str] = []
+    perf_actions: list[dict[str, str]] = []
+    played_n = len(user_fixtures)
+
+    if (
+        played_n >= 5
+        and sot_against >= 15
+        and save_rate_pct is not None
+        and league_avg_sr is not None
+        and save_rate_pct <= league_avg_sr - 5.0
+        and ga_diff is not None
+        and ga_diff >= 4.0
+    ):
+        rank_txt = f"#{save_rate_rank}/{len(sr_entries)}, " if save_rate_rank is not None else ""
+        msg = (
+            f"Shot-Stopping Leak: {save_rate_pct}% save rate vs {league_avg_sr}% league avg "
+            f"({rank_txt}+{ga_diff} GA over xGA)"
+        )
+        perf_flags.append(msg)
+        perf_actions.append({
+            "id": "perf:save-rate-leak",
+            "tag": "Tactics",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Upgrade or rotate goalkeeper, put a high-upside GK on Individual Focus, and reduce open counter chances.",
+        })
+
+    if (
+        home_fin["P"] >= 4
+        and away_fin["P"] >= 4
+        and (home_fin["ppg"] - away_fin["ppg"]) >= 0.65
+        and away_fin["gaDiff"] is not None
+        and away_fin["gaDiff"] >= 4.0
+    ):
+        msg = (
+            f"Away Vulnerability: {away_fin['W']}W-{away_fin['D']}D-{away_fin['L']}L away "
+            f"({away_fin['ppg']} PPG, +{away_fin['gaDiff']} GA over xGA) vs {home_fin['ppg']} PPG at home"
+        )
+        perf_flags.append(msg)
+        perf_actions.append({
+            "id": "perf:away-collapse",
+            "tag": "Tactics",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Use a more conservative Plan B away from home (mid block / holding fullback) to cut transition goals.",
+        })
+
+    if played_n >= 8 and switch_count >= 4:
+        msg = (
+            f"Formation Churn: {switch_count} mid-season shape switches across "
+            f"{len(formations_out)} formations — hurts tactical familiarity"
+        )
+        perf_flags.append(msg)
+        perf_actions.append({
+            "id": "perf:formation-churn",
+            "tag": "Tactics",
+            "severity": "info",
+            "title": msg,
+            "desc": "Stick to one primary formation and one neighboring Plan B so pattern familiarity stays high.",
+        })
+
+    diagnostics = {
+        "played": played_n,
+        "actualRank": actual_rank,
+        "leagueSize": league_size,
+        "xgdRank": xgd_rank,
+        "xgfRank": xgf_rank,
+        "xgaRank": xga_rank,
+        "gf": gf_total,
+        "ga": ga_total,
+        "xGF": xgf_total,
+        "xGA": xga_total,
+        "gfDiff": gf_diff,
+        "gaDiff": ga_diff,
+        "xGD": xgd_val,
+        "shotStopping": {
+            "shotsFor": shots_for,
+            "shotsAgainst": shots_against,
+            "sotFor": sot_for,
+            "sotAgainst": sot_against,
+            "avgPossession": avg_poss,
+            "saveRatePct": save_rate_pct,
+            "leagueAvgSaveRatePct": league_avg_sr,
+            "saveRateRank": save_rate_rank,
+            "saveRateLeagueSize": len(sr_entries),
+            "goalkeepers": goalkeepers_out,
+        },
+        "streaks": {
+            "longestWin": longest_win,
+            "longestUnbeaten": longest_unbeaten,
+            "longestWinless": longest_winless,
+            "blownLeads": blown_leads,
+            "wonXgNoWin": won_xg_no_win,
+            "wonXgLost": won_xg_lost,
+            "lateGoalsConceded": late_goals_conceded,
+            "totalGoalEventsConceded": total_goal_events_conceded,
+        },
+        "homeAway": {
+            "home": home_fin,
+            "away": away_fin,
+        },
+        "vsTiers": vs_tiers_out,
+        "formations": {
+            "switchCount": switch_count,
+            "breakdown": formations_out,
+        },
+        "flags": perf_flags,
+    }
+    return diagnostics, perf_actions
+
+
 def _resolve_slot_coords(slot_obj: dict[str, Any]) -> tuple[float | None, float | None]:
     raw_x = slot_obj.get("x")
     raw_y = slot_obj.get("y")
@@ -1405,6 +1934,67 @@ def analyze_tactics(
     if sp_results:
         set_piece_audit = sp_results
 
+    # Tactical slider contradiction checks (year-round, including pre-season)
+    tac_line = (tactics.get("line") or "").upper()
+    tac_def_plan = (tactics.get("defencePlan") or "").upper()
+    tac_press = (tactics.get("pressing") or "").upper()
+    tac_tempo = (tactics.get("tempo") or "").upper()
+    tac_buildup = (tactics.get("buildUp") or "").upper()
+    tac_attack = (tactics.get("attackPlan") or "").upper()
+    primary_style = (style_fit.get("style") or "").upper()
+
+    if (tac_line == "HIGH" or tac_def_plan == "HIGH_BLOCK") and tac_press in ("LOW", "MID"):
+        line_lbl = "HIGH line" if tac_line == "HIGH" else "HIGH_BLOCK"
+        msg = f"Tactical Exposure: {line_lbl} paired with {tac_press} pressing — leaves space in behind without ball pressure"
+        tactical_flags.append(msg)
+        structured_actions.append({
+            "id": "tac:high-line-mid-press",
+            "tag": "Tactics",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Raise pressing to HIGH when holding a high line, or drop the defensive line to MID/LOW to cut counter-attacks.",
+        })
+
+    lb_attacking = any(
+        (row.get("slot") in ("LB", "LWB")) and isinstance(row.get("slotInstruction"), str) and "attack" in row["slotInstruction"].lower()
+        for row in lineup_summary
+    )
+    rb_attacking = any(
+        (row.get("slot") in ("RB", "RWB")) and isinstance(row.get("slotInstruction"), str) and "attack" in row["slotInstruction"].lower()
+        for row in lineup_summary
+    )
+    if tac_line == "HIGH" and lb_attacking and rb_attacking:
+        msg = "Flank Exposure: HIGH defensive line with both fullbacks on attack — vulnerable on transitions"
+        tactical_flags.append(msg)
+        structured_actions.append({
+            "id": "tac:high-line-attack-fbs",
+            "tag": "Tactics",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Set at least one fullback to hold/support or drop the defensive line in away and tough matches.",
+        })
+
+    if primary_style == "PRESS" and tac_tempo == "SLOW" and (tac_buildup == "SHORT" or tac_attack == "POSITIONAL"):
+        msg = "Style Clash: PRESS identity paired with SLOW positional build-up — slows transitions after turnovers"
+        tactical_flags.append(msg)
+        structured_actions.append({
+            "id": "tac:style-slider-clash",
+            "tag": "Tactics",
+            "severity": "info",
+            "title": msg,
+            "desc": "Raise tempo to NORMAL/FAST to punish turnovers, or switch your primary style to POSSESSION.",
+        })
+    elif primary_style == "POSSESSION" and tac_tempo == "FAST" and tac_buildup == "DIRECT":
+        msg = "Style Clash: POSSESSION identity paired with FAST direct build-up — gives the ball away too quickly"
+        tactical_flags.append(msg)
+        structured_actions.append({
+            "id": "tac:style-slider-clash",
+            "tag": "Tactics",
+            "severity": "info",
+            "title": msg,
+            "desc": "Switch build-up toward SHORT/MIXED with calmer tempo, or align primary style with direct play.",
+        })
+
     # Plan B formation familiarity check
     plan_b_idx = tactics.get("planB")
     if isinstance(plan_b_idx, int) and 0 <= plan_b_idx < len(plans) and isinstance(plans[plan_b_idx], dict):
@@ -1428,9 +2018,11 @@ def analyze_tactics(
         "mentality": tactics.get("mentality"),
         "aggression": tactics.get("aggression"),
         "attackPlan": tactics.get("attackPlan"),
+        "defencePlan": tactics.get("defencePlan"),
         "buildUp": tactics.get("buildUp"),
         "tempo": tactics.get("tempo"),
         "line": tactics.get("line"),
+        "width": tactics.get("width"),
         "pressing": tactics.get("pressing"),
         "captain": pid_to_name.get(captain_id, captain_id),
         "familiarity": team.get("familiarity"),
@@ -3050,6 +3642,9 @@ def extract_digest(
     league_standings, recent_results, upcoming, next_match_preview = build_standings_and_fixtures(
         career, user_team_id, team.get("leagueId"), teams_by_id, players_map
     )
+    season_diagnostics, perf_actions = analyze_season_performance(
+        career, user_team_id, team.get("leagueId"), teams_by_id, players_map
+    )
     next_opponent_id = upcoming[0].get("opponentId") if upcoming else None
     tactics_digest, tac_actions = analyze_tactics(
         career,
@@ -3341,6 +3936,7 @@ def extract_digest(
             "desc": "Start a coaching licence or specialist course in Manager -> Courses.",
         })
     action_items.extend(tac_actions)
+    action_items.extend(perf_actions)
     action_items.extend(dev_actions)
     action_items.extend(loan_actions)
     action_items.extend(econ_actions)
@@ -3441,6 +4037,7 @@ def extract_digest(
             "friendlyOffers": friendly_offers,
         },
         "leagueStandings": league_standings,
+        "seasonDiagnostics": season_diagnostics,
         "recentResults": recent_results,
         "upcomingFixtures": upcoming,
         "nextMatchPreview": next_match_preview,
@@ -3640,6 +4237,31 @@ def format_markdown_summary(digest: dict[str, Any]) -> str:
                 lines.append(f"- {item}")
 
     add_flag_section("Tactical Flags", tac.get("tacticalFlags") or [])
+    sdiag = digest.get("seasonDiagnostics")
+    if isinstance(sdiag, dict) and sdiag.get("played"):
+        ss = sdiag.get("shotStopping") or {}
+        st = sdiag.get("streaks") or {}
+        ha = sdiag.get("homeAway") or {}
+        h_rec, a_rec = ha.get("home") or {}, ha.get("away") or {}
+        lines.append("\n## Season Performance Diagnostics")
+        xg_txt = (
+            f"xGD #{sdiag['xgdRank']}/{sdiag['leagueSize']} ({sdiag['xGD']:+.1f}) · GA-xGA {sdiag['gaDiff']:+.1f}"
+            if sdiag.get("xgdRank") is not None
+            else f"GF {sdiag['gf']} / GA {sdiag['ga']}"
+        )
+        sr_txt = (
+            f" · Save% {ss['saveRatePct']}% vs {ss['leagueAvgSaveRatePct']}% avg (#{ss['saveRateRank']}/{ss['saveRateLeagueSize']})"
+            if ss.get("saveRatePct") is not None
+            else ""
+        )
+        lines.append(f"- **Underlying:** Actual #{sdiag['actualRank']}/{sdiag['leagueSize']} vs {xg_txt}{sr_txt}")
+        lines.append(
+            f"- **Splits & Streaks:** Home {h_rec.get('W', 0)}W-{h_rec.get('D', 0)}D-{h_rec.get('L', 0)}L ({h_rec.get('ppg', 0)} PPG) · "
+            f"Away {a_rec.get('W', 0)}W-{a_rec.get('D', 0)}D-{a_rec.get('L', 0)}L ({a_rec.get('ppg', 0)} PPG) · "
+            f"Max Win {st.get('longestWin', 0)} / Winless {st.get('longestWinless', 0)} · Blown Leads {st.get('blownLeads', 0)}"
+        )
+        for fl in sdiag.get("flags") or []:
+            lines.append(f"- {fl}")
     add_flag_section("Growth & Development Flags", digest["growthAndDev"].get("flags") or [])
     add_flag_section("Economy Flags", fin.get("economyFlags") or [])
     add_flag_section("Market & Squad Needs", digest["marketAudit"].get("marketNeeds") or [])

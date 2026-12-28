@@ -1163,6 +1163,169 @@ class TestWlfMvp(unittest.TestCase):
         self.assertIn('id="sec-scanner"', html_out)
         self.assertIn("Market Scanner", html_out)
 
+    def test_season_diagnostics_and_tactical_contradictions(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        team = career["teams"][0]
+
+        # Build a 6-team league so tier splits, save rate ranks, xGD ranks, home/away & formation churn all fire
+        extra_teams = [
+            {"id": f"t{i}", "name": f"Club {i}", "country": "ENG", "leagueId": "lg1", "reputation": 70 - i}
+            for i in range(3, 7)
+        ]
+        career["teams"].extend(extra_teams)
+        career["leagues"][0]["teams"] = [f"t{i}" for i in range(1, 7)]
+
+        # Trigger all 3 tactical contradictions (HIGH line + MID pressing, both FBs attacking, PRESS + SLOW positional)
+        team["styleFit"] = {"style": "PRESS", "fit": 0.95, "planBStyle": "POSSESSION", "planBFit": 0.80}
+        career["tactics"]["line"] = "HIGH"
+        career["tactics"]["defencePlan"] = "HIGH_BLOCK"
+        career["tactics"]["pressing"] = "MID"
+        career["tactics"]["tempo"] = "SLOW"
+        career["tactics"]["buildUp"] = "SHORT"
+        career["tactics"]["attackPlan"] = "POSITIONAL"
+        career["tactics"]["slotRoles"][1] = "fullBack.attack"
+        career["tactics"]["slotRoles"][4] = "overlapping.attack"
+
+        # 8 played league matches for t1 (4 home wins, 4 away losses with heavy GA over xGA and 5 formation switches)
+        fixtures = []
+        shapes_seq = ["4-3-3", "3-4-1-2", "4-3-3", "4-2-3-1", "3-4-1-2", "4-3-3", "4-2-3-1", "3-4-1-2"]
+        opponents = ["t2", "t3", "t4", "t5", "t6", "t2", "t3", "t4"]
+        for idx in range(8):
+            is_home = idx < 4
+            opp = opponents[idx]
+            shape = shapes_seq[idx]
+            day = f"2026-09-{10 + idx * 2:02d}"
+            if is_home:
+                # 4 strong home wins (2-0 each, xG 1.8 - 0.8)
+                fx = {
+                    "id": f"fx_u_{idx}",
+                    "date": day,
+                    "matchday": idx + 1,
+                    "leagueId": "lg1",
+                    "homeTeamId": "t1",
+                    "awayTeamId": opp,
+                    "played": True,
+                    "homeScore": 2,
+                    "awayScore": 0,
+                    "xg": [180, 80],
+                    "homeStats": {"possession": 58, "shots": 14, "shotsOnTarget": 6},
+                    "awayStats": {"possession": 42, "shots": 7, "shotsOnTarget": 3},
+                    "openingBoard": {"home": {"withBall": shape}},
+                    "playerRatings": {"p1": 7.4},
+                    "events": [{"minute": 25, "type": "GOAL", "teamId": "t1"}, {"minute": 60, "type": "GOAL", "teamId": "t1"}],
+                }
+            else:
+                # 4 away losses (1-3 each, user leads early then collapses with late goal & bad save rate)
+                fx = {
+                    "id": f"fx_u_{idx}",
+                    "date": day,
+                    "matchday": idx + 1,
+                    "leagueId": "lg1",
+                    "homeTeamId": opp,
+                    "awayTeamId": "t1",
+                    "played": True,
+                    "homeScore": 3,
+                    "awayScore": 1,
+                    "xg": [110, 160],
+                    "homeStats": {"possession": 46, "shots": 9, "shotsOnTarget": 4},
+                    "awayStats": {"possession": 54, "shots": 13, "shotsOnTarget": 5},
+                    "openingBoard": {"away": {"withBall": shape}},
+                    "playerRatings": {"p1": 5.8},
+                    "events": [
+                        {"minute": 15, "type": "GOAL", "teamId": "t1"},
+                        {"minute": 40, "type": "GOAL", "teamId": opp},
+                        {"minute": 62, "type": "GOAL", "teamId": opp},
+                        {"minute": 82, "type": "GOAL", "teamId": opp},
+                    ],
+                }
+            fixtures.append(fx)
+
+        # Peer matches so other teams have higher league-average save rates (~80%+)
+        for m_idx, (h_id, a_id) in enumerate([("t2", "t3"), ("t4", "t5"), ("t6", "t2"), ("t3", "t4"), ("t5", "t6")]):
+            fixtures.append({
+                "id": f"fx_p_{m_idx}",
+                "date": f"2026-09-{11 + m_idx * 2:02d}",
+                "matchday": m_idx + 1,
+                "leagueId": "lg1",
+                "homeTeamId": h_id,
+                "awayTeamId": a_id,
+                "played": True,
+                "homeScore": 1,
+                "awayScore": 0,
+                "xg": [100, 90],
+                "homeStats": {"possession": 50, "shots": 10, "shotsOnTarget": 6},
+                "awayStats": {"possession": 50, "shots": 9, "shotsOnTarget": 5},
+            })
+        career["fixtures"] = fixtures
+
+        path = self.save_path.parent / "season_diag.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path, include_spoilers=False)
+
+        # Tactical contradictions fire cleanly
+        tflags = "\n".join(d["tactics"]["tacticalFlags"])
+        self.assertIn("Tactical Exposure: HIGH line paired with MID pressing", tflags)
+        self.assertIn("Flank Exposure: HIGH defensive line with both fullbacks on attack", tflags)
+        self.assertIn("Style Clash: PRESS identity paired with SLOW positional build-up", tflags)
+        self.assertEqual(d["tactics"]["defencePlan"], "HIGH_BLOCK")
+
+        # Season diagnostics numbers
+        sd = d["seasonDiagnostics"]
+        self.assertIsNotNone(sd)
+        self.assertEqual(sd["played"], 8)
+        self.assertEqual(sd["leagueSize"], 6)
+        self.assertEqual(sd["gf"], 12)
+        self.assertEqual(sd["ga"], 12)
+        self.assertAlmostEqual(sd["xGF"], 13.6, places=1)
+        self.assertAlmostEqual(sd["xGA"], 7.6, places=1)
+        self.assertAlmostEqual(sd["gaDiff"], 4.4, places=1)
+
+        # Shot-stopping & GK breakdown
+        ss = sd["shotStopping"]
+        self.assertEqual(ss["sotAgainst"], 28)
+        self.assertAlmostEqual(ss["saveRatePct"], 57.1, places=1)
+        self.assertIsNotNone(ss["leagueAvgSaveRatePct"])
+        self.assertGreater(ss["leagueAvgSaveRatePct"], ss["saveRatePct"] + 5.0)
+        self.assertEqual(len(ss["goalkeepers"]), 1)
+        self.assertEqual(ss["goalkeepers"][0]["name"], "Alex Keeper")
+        self.assertEqual(ss["goalkeepers"][0]["matches"], 8)
+
+        # Streaks, variance, splits & formation churn
+        self.assertEqual(sd["streaks"]["longestWin"], 4)
+        self.assertEqual(sd["streaks"]["longestWinless"], 4)
+        self.assertEqual(sd["streaks"]["blownLeads"], 4)
+        self.assertEqual(sd["streaks"]["wonXgNoWin"], 4)
+        self.assertEqual(sd["streaks"]["wonXgLost"], 4)
+        self.assertEqual(sd["streaks"]["lateGoalsConceded"], 4)
+        self.assertEqual(sd["homeAway"]["home"]["ppg"], 3.0)
+        self.assertEqual(sd["homeAway"]["away"]["ppg"], 0.0)
+        self.assertIsNotNone(sd["vsTiers"])
+        self.assertEqual(sd["formations"]["switchCount"], 7)
+        self.assertEqual(len(sd["formations"]["breakdown"]), 3)
+
+        # All 3 performance flags & action items fire
+        pflags = "\n".join(sd["flags"])
+        self.assertIn("Shot-Stopping Leak:", pflags)
+        self.assertIn("Away Vulnerability:", pflags)
+        self.assertIn("Formation Churn:", pflags)
+        action_ids = {a["id"] for a in d["actionItems"]}
+        self.assertIn("tac:high-line-mid-press", action_ids)
+        self.assertIn("tac:high-line-attack-fbs", action_ids)
+        self.assertIn("tac:style-slider-clash", action_ids)
+        self.assertIn("perf:save-rate-leak", action_ids)
+        self.assertIn("perf:away-collapse", action_ids)
+        self.assertIn("perf:formation-churn", action_ids)
+
+        # Summary & HTML include the new sections
+        md = extract_wlf.format_markdown_summary(d)
+        self.assertIn("## Season Performance Diagnostics", md)
+        html_out = render_dashboard.render_html(d)
+        self.assertIn('data-el="pulse-diagnostics"', html_out)
+        self.assertIn("Formation Stability", html_out)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

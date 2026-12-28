@@ -781,6 +781,111 @@ process.stdout.write(JSON.stringify({{
                 ["Scouted Free"],
             )
 
+            # Landing page shares dark tactical workbench theme tokens from dashboard.css
+            app_css = (out_dir / "app.css").read_text(encoding="utf-8")
+            self.assertIn("var(--bg-base)", app_css)
+            self.assertIn("var(--bg-surface)", app_css)
+            self.assertIn("var(--accent)", app_css)
+            self.assertNotIn("--lp-paper", app_css)
+
+    def test_parity_season_diagnostics_and_tactical_contradictions(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        team = career["teams"][0]
+        career["teams"].extend(
+            {"id": f"t{i}", "name": f"Club {i}", "country": "ENG", "leagueId": "lg1", "reputation": 70 - i}
+            for i in range(3, 7)
+        )
+        career["leagues"][0]["teams"] = [f"t{i}" for i in range(1, 7)]
+        team["styleFit"] = {"style": "PRESS", "fit": 0.95, "planBStyle": "POSSESSION", "planBFit": 0.80}
+        career["tactics"]["line"] = "HIGH"
+        career["tactics"]["defencePlan"] = "HIGH_BLOCK"
+        career["tactics"]["pressing"] = "MID"
+        career["tactics"]["tempo"] = "SLOW"
+        career["tactics"]["buildUp"] = "SHORT"
+        career["tactics"]["attackPlan"] = "POSITIONAL"
+        career["tactics"]["slotRoles"][1] = "fullBack.attack"
+        career["tactics"]["slotRoles"][4] = "overlapping.attack"
+
+        fixtures = []
+        shapes_seq = ["4-3-3", "3-4-1-2", "4-3-3", "4-2-3-1", "3-4-1-2", "4-3-3", "4-2-3-1", "3-4-1-2"]
+        opponents = ["t2", "t3", "t4", "t5", "t6", "t2", "t3", "t4"]
+        for idx in range(8):
+            is_home = idx < 4
+            opp = opponents[idx]
+            shape = shapes_seq[idx]
+            day = f"2026-09-{10 + idx * 2:02d}"
+            if is_home:
+                fixtures.append({
+                    "id": f"fx_u_{idx}",
+                    "date": day,
+                    "matchday": idx + 1,
+                    "leagueId": "lg1",
+                    "homeTeamId": "t1",
+                    "awayTeamId": opp,
+                    "played": True,
+                    "homeScore": 2,
+                    "awayScore": 0,
+                    "xg": [180, 80],
+                    "homeStats": {"possession": 58, "shots": 14, "shotsOnTarget": 6},
+                    "awayStats": {"possession": 42, "shots": 7, "shotsOnTarget": 3},
+                    "openingBoard": {"home": {"withBall": shape}},
+                    "playerRatings": {"p1": 7.4},
+                    "events": [{"minute": 25, "type": "GOAL", "teamId": "t1"}, {"minute": 60, "type": "GOAL", "teamId": "t1"}],
+                })
+            else:
+                fixtures.append({
+                    "id": f"fx_u_{idx}",
+                    "date": day,
+                    "matchday": idx + 1,
+                    "leagueId": "lg1",
+                    "homeTeamId": opp,
+                    "awayTeamId": "t1",
+                    "played": True,
+                    "homeScore": 3,
+                    "awayScore": 1,
+                    "xg": [110, 160],
+                    "homeStats": {"possession": 46, "shots": 9, "shotsOnTarget": 4},
+                    "awayStats": {"possession": 54, "shots": 13, "shotsOnTarget": 5},
+                    "openingBoard": {"away": {"withBall": shape}},
+                    "playerRatings": {"p1": 5.8},
+                    "events": [
+                        {"minute": 15, "type": "GOAL", "teamId": "t1"},
+                        {"minute": 40, "type": "GOAL", "teamId": opp},
+                        {"minute": 62, "type": "GOAL", "teamId": opp},
+                        {"minute": 82, "type": "GOAL", "teamId": opp},
+                    ],
+                })
+        for m_idx, (h_id, a_id) in enumerate([("t2", "t3"), ("t4", "t5"), ("t6", "t2"), ("t3", "t4"), ("t5", "t6")]):
+            fixtures.append({
+                "id": f"fx_p_{m_idx}",
+                "date": f"2026-09-{11 + m_idx * 2:02d}",
+                "matchday": m_idx + 1,
+                "leagueId": "lg1",
+                "homeTeamId": h_id,
+                "awayTeamId": a_id,
+                "played": True,
+                "homeScore": 1,
+                "awayScore": 0,
+                "xg": [100, 90],
+                "homeStats": {"possession": 50, "shots": 10, "shotsOnTarget": 6},
+                "awayStats": {"possession": 50, "shots": 9, "shotsOnTarget": 5},
+            })
+        career["fixtures"] = fixtures
+
+        raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "career.wlf"
+            save_path.write_bytes(raw_gz)
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["digest"], py_digest)
+            self.assertEqual(len(js_res["digest"]["seasonDiagnostics"]["flags"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
