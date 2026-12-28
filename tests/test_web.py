@@ -409,6 +409,84 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
             self.assertTrue(js_res["ok"], msg=js_res)
             self.assertEqual(js_res["digest"], py_digest)
 
+    def test_parity_wave2_loans_shortlist_scouting_and_promises(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        squad = career["playersMap"]["t1"]
+        squad[9]["isLoan"] = True
+        squad[9]["loanFromTeamId"] = "t2"
+        squad[9]["loanEnd"] = "2027-06-30"
+        squad[9]["loanRole"] = "KEY"
+        squad[9]["loanFeePaid"] = 250_000
+        career["playersMap"]["t2"].append({
+            "id": "lo_starved",
+            "name": "Benched Loanee",
+            "age": 20,
+            "role": "ST",
+            "rating": 62,
+            "potential": 78,
+            "loanStartRating": 61,
+            "loanFromTeamId": "t1",
+            "loanRole": "STARTER",
+            "loanEnd": "2027-06-30",
+            "loanRecall": True,
+            "matchesPlayed": 1,
+            "seasonMinutes": 40,
+            "averageRating": 6.45,
+        })
+        squad[11]["contractClauses"] = {"rolePromise": "STARTER", "appearanceFee": 5000}
+        squad[6]["releaseClause"] = {"fee": 800_000}
+        squad[7]["settled"] = 68.4
+        career["playersMap"]["t2"].append({
+            "id": "sl_known",
+            "name": "Bosman Target",
+            "age": 25,
+            "role": "RB",
+            "rating": 74,
+            "potential": 79,
+            "potentialBand": "75-82",
+            "wage": 600,
+            "value": 900_000,
+            "contractEnd": "2027-06-30",
+        })
+        career["playersMap"]["t2"].append({
+            "id": "sl_hidden",
+            "name": "Masked Target",
+            "age": 21,
+            "role": "ST",
+            "rating": 82,
+            "potential": 91,
+            "wage": 900,
+            "value": 5_000_000,
+            "contractEnd": "2027-06-30",
+        })
+        career["scouting"]["known"]["sl_known"] = True
+        career["scouting"]["assignments"] = [
+            {"id": "a1", "country": "ENG", "done": True, "endsOn": "2026-09-30"}
+        ]
+        career["shortlist"] = ["sl_known"]
+        career["watchLists"] = [{"id": "main", "ids": ["sl_known", "sl_hidden"]}]
+        career["agentTalks"] = {
+            "ag1": {"playerId": "sl_known", "matter": "TRANSFER", "locked": False, "day": "2026-10-10", "quotes": {"wage": 750}}
+        }
+        career["contacts"] = {
+            "promises": [
+                {"kind": "TITLE", "given": "2026-08-01", "to": "JOURNALIST:1", "state": "RUNS", "settled": False},
+            ]
+        }
+
+        raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "wave2.wlf"
+            save_path.write_bytes(raw_gz)
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["digest"], py_digest)
+
     def test_digest_json_passthrough_and_default_browser_source(self) -> None:
         sample = make_sample_save()
         with tempfile.TemporaryDirectory() as tmp:

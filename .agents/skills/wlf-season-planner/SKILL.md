@@ -36,9 +36,9 @@ Deliver a tight chat report covering:
    - Capped players holding an `individualGoal` focus slot (suggest highest-`potGap` young replacements).
    - High-`potGap` prospects (`age <= 22`, `potGap >= 8`) starved of minutes (start in favourable fixtures, move to reserves, or loan).
    - Unassigned focus slots (`activeFocusCount < 5`) and neglected training groups.
-   - Players on long `benchStreak` or unhappy/low-morale risks.
+   - Players on long `benchStreak`, `contractClauses.rolePromise` (`STARTER`/`KEY`) risks, unused youth mentoring (`growthAndDev.mentoring`), or starved recallable loanees (`loans.loanedOut`).
 4. **Economy Fixes:** inspect `finances.economyFlags`, `finances.wageToRevenuePct`, `finances.owedTotal`, `finances.bankLoan`, `finances.lastSeasonAttendance`, `finances.autoSponsors`, and `finances.stadiumSponsors`. Flag high wage ratio (`>55%`), cash below 8-week wages, due transfer instalments, under/over-priced tickets based on fill %, empty stadium sponsor slots, and multi-year auto-signed sponsor traps.
-5. **Market & Contract Fixes:** inspect `marketAudit.marketNeeds`, `marketAudit.sellCandidates`, `renewalPriorities`, `scouting.incomingOffers`, `freeAgentHighlights`, and `recentInboxAlerts`. Separate priority high-POT renewals (before Bosman risk), unhappy/surplus sales, thin formation slots, and affordable scouted targets matching real holes.
+5. **Market & Contract Fixes:** inspect `marketAudit.marketNeeds`, `marketAudit.sellCandidates`, `renewalPriorities`, `loans.loanedIn`, `scouting.shortlistResolved`, `scouting.activeAssignmentsCount`, `scouting.incomingOffers`, `freeAgentHighlights`, and `recentInboxAlerts`. Separate priority high-POT renewals (before Bosman risk), low release-clause risks, key expiring loans, idle scouts, unhappy/surplus sales, thin formation slots, and affordable scouted targets matching real holes.
 *Done when:* every flag in `tactics.tacticalFlags`, `growthAndDev.flags`, `finances.economyFlags`, `marketAudit.marketNeeds`, `marketAudit.sellCandidates`, `recentInboxAlerts`, and `expiringContracts` has a concrete in-game action.
 
 ### Mode B: Pre-Season Setup / Full Dashboard (off-season, or when HTML is requested)
