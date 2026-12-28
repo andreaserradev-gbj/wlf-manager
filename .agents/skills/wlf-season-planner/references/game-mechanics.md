@@ -15,13 +15,14 @@ Concise, community-maintained reference for **World League Football** (Steam App
   1. **Style Fit (`styleFit`):** Largest share of fluidity — tracks your squad's fit to your primary style (e.g., `PRESS`, `POSSESSION`) and Plan B (`planBStyle` / `planBFit`).
   2. **Formation & Pattern Familiarity (`F:<formation>`, `P:*`, `M:*`):** Builds via training and matches. Shifting to a neighboring shape (e.g., `4-3-3` ↔ `4-2-3-1`) retains much more fluidity than a full structural overhaul. Keeping a trained Plan B lets you switch mid-season without tanking fluidity.
   3. **Set-Piece Familiarity (`S:cornerFor:*`, `S:cornerAgainst:*`, `S:freeKickFor:*`, `S:freeKickAgainst:*`):** Preparation for attacking and defensive corners/free kicks.
-- **Match load & fatigue:** High pressing, aggressive tackling, and high tempo drain player `energy` fast. Rotate starters below `82%` energy before congested fixture runs.
+- **Match load, fatigue & availability:** High pressing, aggressive tackling, and high tempo drain player `energy` fast. Rotate starters below `82%` energy before congested fixture runs (`<= 3` days between matches), and check for injured (`injury.weeksRemaining`), suspended (`suspendedMatches` / `discipline[comp].matchesLeft`), or 4+-yellow-card starters before kick-off.
+- **Pre-match conditions & set pieces:** Upcoming fixtures carry `weather`, `pitch` wear (worn turf `>= 55%` hurts `SHORT` build-up), `rivals` derby context, and `refereeId` (strict referees `>= 0.75` punish `HARD`/`AGGRESSIVE` tackling). Audit assigned `cornerTakerId`, `freeKickTakerId`, and `penaltyTakerId` against starter `abilityProfile.values` (`crossing`, `freeKick`, `penalty`).
 
 ---
 
 ## 2. Training & Player Development
 
-- **Six focus groups (`training.focus`, `0.0–1.0`):** `endurance`, `strength`, `speed`, `passing`, `finishing`, `crossing`. Watch for neglected groups (`< 0.35`) while others are maxed (`> 0.85`).
+- **Six focus groups (`training.focus`, `0.0–1.0`):** `endurance`, `strength`, `speed`, `passing`, `finishing`, `crossing`. Watch for neglected groups (`< 0.35`) while others are maxed (`>= 0.70`), elevated training load injury risk (`facilities.training.risk >= 1.15`), and `RECOVERY` templates left active when starters are rested (`>= 88%` energy) with no imminent match.
 - **Weekly training plan sessions (`wlf-training` JSON format):**
   - 7 days × 3 slots (`days`), plus contextual templates (`build`, `pre`, `post`, `match`).
   - Valid session IDs: `strength`, `endurance`, `speed`, `passing`, `finishing`, `crossing`, `pressing`, `smallSided`, `matchPrep`, `activation`, `recovery`, `rest`.

@@ -36,6 +36,13 @@ POT_GAP_STAR_THRESHOLD = 8
 MIN_FOCUS_SLOTS = 5
 MAX_MANAGER_SKILLS = 10
 EXPIRING_WINDOW_DAYS = 365
+YELLOW_RISK_THRESHOLD = 4
+STRICT_REFEREE_THRESHOLD = 0.75
+PITCH_WEAR_WARN = 0.55
+CONGESTION_MAX_DAYS = 3
+SET_PIECE_GAP_THRESHOLD = 12
+PLANB_FAMILIARITY_MIN = 60
+TRAINING_RISK_WARN = 1.15
 
 _AUTO_HTML = object()
 
@@ -417,6 +424,27 @@ def recent_date_cutoff(calendar_date: str, days: int = 90) -> str:
         return ""
 
 
+def _days_between(date_a: str | None, date_b: str | None) -> int | None:
+    if not date_a or not date_b:
+        return None
+    try:
+        dt_a = datetime.date.fromisoformat(str(date_a)[:10])
+        dt_b = datetime.date.fromisoformat(str(date_b)[:10])
+        return (dt_b - dt_a).days
+    except (ValueError, TypeError):
+        return None
+
+
+def _resolve_transfer_budget(team: dict[str, Any]) -> int | float | None:
+    tb = team.get("transferBudget")
+    if isinstance(tb, dict):
+        own = tb.get("own")
+        return round(own) if isinstance(own, (int, float)) else None
+    if isinstance(tb, (int, float)):
+        return tb
+    return None
+
+
 def is_expiring_contract(contract_end: str | None, calendar_date: str, season_year: int) -> bool:
     """True if a contract expires within the next 365 days (works for any league calendar)."""
     if not contract_end:
@@ -459,6 +487,21 @@ def player_stats_row(player: dict[str, Any], include_spoilers: bool = False) -> 
     avg_rating = round(sum(recent) / len(recent), 2) if recent else None
     last_season = player.get("lastSeason")
     role = role_code(player)
+    raw_wage = player.get("wage") or 0
+    loan_parent_pays = player.get("loanParentPays") or 0
+    is_loan = bool(player.get("isLoan"))
+    club_wage_weekly = max(0, raw_wage - loan_parent_pays) if is_loan else raw_wage
+    raw_inj = player.get("injury")
+    injury_summary = (
+        {
+            "type": raw_inj.get("type"),
+            "until": raw_inj.get("until"),
+            "weeksRemaining": raw_inj.get("weeksRemaining"),
+            "reinjury": bool(raw_inj.get("reinjury")),
+        }
+        if isinstance(raw_inj, dict)
+        else None
+    )
     row: dict[str, Any] = {
         "id": player.get("id"),
         "number": player.get("number"),
@@ -472,20 +515,28 @@ def player_stats_row(player: dict[str, Any], include_spoilers: bool = False) -> 
         "altRoles": player.get("altRoles") or [],
         "foot": player.get("foot"),
         "weakFoot": player.get("weakFoot"),
-        "wageYearly": round((player.get("wage") or 0) * 52),
-        "wageWeekly": player.get("wage") or 0,
+        "wageYearly": round(raw_wage * 52),
+        "wageWeekly": raw_wage,
+        "loanParentPays": loan_parent_pays,
+        "clubWageWeekly": club_wage_weekly,
+        "clubWageYearly": round(club_wage_weekly * 52),
         "value": player.get("value") or 0,
         "contractEnd": player.get("contractEnd"),
         "contractYears": player.get("contractYears"),
+        "loanEnd": player.get("loanEnd"),
+        "loanFromTeamId": player.get("loanFromTeamId"),
+        "loanRole": player.get("loanRole"),
         "morale": round(player.get("morale") or 0),
         "energy": round(player.get("energy")) if player.get("energy") is not None else None,
         "injuredWeeks": player.get("injuredWeeks") or 0,
+        "injury": injury_summary,
+        "suspendedMatches": player.get("suspendedMatches") or 0,
         "unsettled": bool(player.get("unsettled")),
         "unsettledReason": player.get("unsettledReason"),
         "transferRequest": bool(player.get("transferRequest")),
         "isTransferListed": bool(player.get("isTransferListed")),
         "isLoanListed": bool(player.get("isLoanListed")),
-        "isLoan": bool(player.get("isLoan")),
+        "isLoan": is_loan,
         "isUnhappyOrListed": _is_unhappy_or_listed(player),
         "homegrown": bool(_safe_dict(player, "hg").get("club")),
         "individualGoal": player.get("goal"),
@@ -676,7 +727,7 @@ def _build_recent_result_row(
         "matchday": fx.get("matchday"),
         "leagueId": fx.get("leagueId"),
         "competitionType": competition_type,
-        "cupStage": fx.get("cupStage") if competition_type == "cup" else None,
+        "cupStage": fx.get("cupStage") if competition_type in ("cup", "continental", "playoff") else None,
         "home": is_home,
         "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
         "score": f"{gf}-{ga}",
@@ -693,12 +744,13 @@ def _build_recent_result_row(
     }
 
 
-def _iter_cup_fixtures(career: dict[str, Any]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+def _iter_extra_fixtures(career: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    out: list[tuple[dict[str, Any], str]] = []
     seen_ids: set[str] = set()
     for cup in career.get("cups") or []:
         if not isinstance(cup, dict):
             continue
+        comp_type = "continental" if cup.get("continental") else "cup"
         for fx in cup.get("fixtures") or []:
             if not isinstance(fx, dict):
                 continue
@@ -707,7 +759,17 @@ def _iter_cup_fixtures(career: dict[str, Any]) -> list[dict[str, Any]]:
                 if fx_id in seen_ids:
                     continue
                 seen_ids.add(fx_id)
-            out.append(fx)
+            out.append((fx, comp_type))
+    playoffs = _safe_dict(career, "divisionPlayoffs")
+    for fx in playoffs.get("fixtures") or []:
+        if not isinstance(fx, dict):
+            continue
+        fx_id = fx.get("id")
+        if isinstance(fx_id, str):
+            if fx_id in seen_ids:
+                continue
+            seen_ids.add(fx_id)
+        out.append((fx, "playoff"))
     return out
 
 
@@ -717,7 +779,7 @@ def build_standings_and_fixtures(
     user_league_id: str | None,
     teams_by_id: dict[str, dict[str, Any]],
     players_map: dict[str, list[dict[str, Any]]],
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None]:
     calendar_date = career.get("calendarDate", "")
     all_player_names = {
         p["id"]: p.get("name", p["id"])
@@ -732,7 +794,7 @@ def build_standings_and_fixtures(
     }
     standings_acc: dict[str, dict[str, Any]] = {}
     recent_results: list[dict[str, Any]] = []
-    upcoming: list[dict[str, Any]] = []
+    upcoming_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
     for fx in career.get("fixtures", []):
         home_id = fx.get("homeTeamId") or fx.get("homeId")
@@ -794,19 +856,22 @@ def build_standings_and_fixtures(
                     )
                 )
             elif (fx.get("date") or "") >= calendar_date:
-                upcoming.append({
-                    "date": fx.get("date"),
-                    "matchday": fx.get("matchday"),
-                    "round": fx.get("round"),
-                    "home": is_home,
-                    "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
-                    "opponentId": opp_id,
-                    "leagueId": fx.get("leagueId"),
-                    "competitionType": "league",
-                    "cupStage": None,
-                })
+                upcoming_pairs.append((
+                    {
+                        "date": fx.get("date"),
+                        "matchday": fx.get("matchday"),
+                        "round": fx.get("round"),
+                        "home": is_home,
+                        "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
+                        "opponentId": opp_id,
+                        "leagueId": fx.get("leagueId"),
+                        "competitionType": "league",
+                        "cupStage": None,
+                    },
+                    fx,
+                ))
 
-    for fx in _iter_cup_fixtures(career):
+    for fx, comp_type in _iter_extra_fixtures(career):
         home_id = fx.get("homeTeamId") or fx.get("homeId")
         away_id = fx.get("awayTeamId") or fx.get("awayId")
         if home_id != user_team_id and away_id != user_team_id:
@@ -823,24 +888,83 @@ def build_standings_and_fixtures(
                     teams_by_id,
                     all_player_names,
                     user_player_ids,
-                    "cup",
+                    comp_type,
                 )
             )
         elif (fx.get("date") or "") >= calendar_date:
-            upcoming.append({
-                "date": fx.get("date"),
-                "matchday": fx.get("matchday"),
-                "round": fx.get("round"),
-                "home": is_home,
-                "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
-                "opponentId": opp_id,
-                "leagueId": fx.get("leagueId"),
-                "competitionType": "cup",
-                "cupStage": fx.get("cupStage"),
-            })
+            upcoming_pairs.append((
+                {
+                    "date": fx.get("date"),
+                    "matchday": fx.get("matchday"),
+                    "round": fx.get("round"),
+                    "home": is_home,
+                    "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
+                    "opponentId": opp_id,
+                    "leagueId": fx.get("leagueId"),
+                    "competitionType": comp_type,
+                    "cupStage": fx.get("cupStage"),
+                },
+                fx,
+            ))
 
-    upcoming.sort(key=lambda x: (x.get("date") or "", x.get("competitionType") or "", x.get("opponent") or ""))
+    upcoming_pairs.sort(
+        key=lambda pair: (
+            pair[0].get("date") or "",
+            pair[0].get("competitionType") or "",
+            pair[0].get("opponent") or "",
+        )
+    )
+    upcoming = [pair[0] for pair in upcoming_pairs]
     recent_results.sort(key=lambda x: (x.get("date") or "", x.get("competitionType") or ""), reverse=True)
+
+    next_match_preview: dict[str, Any] | None = None
+    if upcoming_pairs:
+        next_row, next_raw = upcoming_pairs[0]
+        user_team = teams_by_id.get(user_team_id, {})
+        rivals_set = set(user_team.get("rivals") or [])
+        refs_by_id = {
+            r["id"]: r
+            for r in (career.get("referees") or [])
+            if isinstance(r, dict) and "id" in r
+        }
+        ref_id = next_raw.get("refereeId")
+        ref_obj = refs_by_id.get(ref_id) if ref_id else None
+        referee_info = None
+        if ref_obj:
+            referee_info = {
+                "id": ref_obj.get("id"),
+                "name": ref_obj.get("name"),
+                "strictness": round(ref_obj["strictness"], 2) if isinstance(ref_obj.get("strictness"), (int, float)) else None,
+                "tolerance": round(ref_obj["tolerance"], 2) if isinstance(ref_obj.get("tolerance"), (int, float)) else None,
+                "advantage": round(ref_obj["advantage"], 2) if isinstance(ref_obj.get("advantage"), (int, float)) else None,
+            }
+        raw_pitch = next_raw.get("pitch")
+        if not isinstance(raw_pitch, (int, float)):
+            team_pitch = _safe_dict(user_team, "pitch").get("wear")
+            raw_pitch = team_pitch if next_row.get("home") and isinstance(team_pitch, (int, float)) else None
+        days_to_following = (
+            _days_between(next_row.get("date"), upcoming[1].get("date"))
+            if len(upcoming) >= 2
+            else None
+        )
+        next_match_preview = {
+            "date": next_row.get("date"),
+            "opponent": next_row.get("opponent"),
+            "opponentId": next_row.get("opponentId"),
+            "home": next_row.get("home"),
+            "competitionType": next_row.get("competitionType"),
+            "cupStage": next_row.get("cupStage"),
+            "isDerby": next_row.get("opponentId") in rivals_set,
+            "daysUntil": _days_between(calendar_date, next_row.get("date")),
+            "daysToFollowing": days_to_following,
+            "weather": next_raw.get("weather"),
+            "temp": next_raw.get("temp"),
+            "wind": next_raw.get("wind"),
+            "pitchWear": round(raw_pitch, 3) if isinstance(raw_pitch, (int, float)) else None,
+            "behindClosedDoors": bool(next_raw.get("behindClosedDoors")),
+            "ticketsSold": next_raw.get("ticketsSold"),
+            "referee": referee_info,
+        }
 
     standings_rows = list(standings_acc.values())
     standings_rows.sort(key=lambda s: (-s["PTS"], -(s["GF"] - s["GA"]), -s["GF"], s["team"]))
@@ -857,7 +981,7 @@ def build_standings_and_fixtures(
         "tableBottom": standings_rows[-3:] if len(standings_rows) > 8 else [],
         "playedMatchesCount": max((s["P"] for s in standings_rows), default=0),
     }
-    return league_standings, recent_results[:10], upcoming[:6]
+    return league_standings, recent_results[:10], upcoming[:6], next_match_preview
 
 
 def _resolve_slot_coords(slot_obj: dict[str, Any]) -> tuple[float | None, float | None]:
@@ -875,6 +999,24 @@ def _resolve_slot_coords(slot_obj: dict[str, Any]) -> tuple[float | None, float 
     return raw_x, raw_y
 
 
+def _player_suspended_matches(player: dict[str, Any]) -> int:
+    susp = player.get("suspendedMatches") or 0
+    disc = _safe_dict(player, "discipline")
+    for comp_data in disc.values():
+        if isinstance(comp_data, dict):
+            ml = comp_data.get("matchesLeft") or 0
+            if ml > susp:
+                susp = ml
+    return susp
+
+
+def _player_injured_weeks(player: dict[str, Any]) -> int:
+    iw = player.get("injuredWeeks") or 0
+    inj = _safe_dict(player, "injury")
+    wr = inj.get("weeksRemaining") or 0
+    return max(iw, wr)
+
+
 def analyze_tactics(
     career: dict[str, Any],
     team: dict[str, Any],
@@ -882,6 +1024,7 @@ def analyze_tactics(
     teams_by_id: dict[str, dict[str, Any]] | None = None,
     players_map: dict[str, list[dict[str, Any]]] | None = None,
     next_opponent_id: str | None = None,
+    next_match_preview: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     tactics = _safe_dict(career, "tactics")
     pid_to_player = {p["id"]: p for p in squad_raw}
@@ -891,6 +1034,7 @@ def analyze_tactics(
     slot_roles = tactics.get("slotRoles") or []
     lineup_ids = tactics.get("lineup") or []
     bench_ids = tactics.get("bench") or []
+    lineup_set = set(lineup_ids)
 
     lineup_summary: list[dict[str, Any]] = []
     tactical_flags: list[str] = []
@@ -918,6 +1062,9 @@ def analyze_tactics(
             raw_energy = player.get("energy")
             energy_val = round(raw_energy) if raw_energy is not None else None
             is_fatigued = energy_val is not None and energy_val < FATIGUE_THRESHOLD
+            inj_weeks = _player_injured_weeks(player)
+            susp_matches = _player_suspended_matches(player)
+            is_unavailable = inj_weeks > 0 or susp_matches > 0
             row_info.update({
                 "naturalRole": player.get("role"),
                 "altRoles": player.get("altRoles") or [],
@@ -926,9 +1073,34 @@ def analyze_tactics(
                 "rating": player.get("rating"),
                 "potential": player.get("potential"),
                 "energy": energy_val,
+                "injuredWeeks": inj_weeks,
+                "suspendedMatches": susp_matches,
                 "isNaturalFit": is_natural,
                 "isFatigued": is_fatigued,
+                "isUnavailable": is_unavailable,
             })
+            if inj_weeks > 0:
+                inj_type = _safe_dict(player, "injury").get("type")
+                detail = f"{inj_type}, {inj_weeks}w" if inj_type else f"{inj_weeks}w"
+                msg = f"Unavailable Starter: {player['name']} injured ({detail})"
+                tactical_flags.append(msg)
+                structured_actions.append({
+                    "id": f"tac:unavailable:{slugify(player['name'])}",
+                    "tag": "Tactics",
+                    "severity": "alert",
+                    "title": msg,
+                    "desc": "Replace this injured starter in Tactics -> Starting XI before kick-off.",
+                })
+            elif susp_matches > 0:
+                msg = f"Unavailable Starter: {player['name']} suspended ({susp_matches} match(es))"
+                tactical_flags.append(msg)
+                structured_actions.append({
+                    "id": f"tac:unavailable:{slugify(player['name'])}",
+                    "tag": "Tactics",
+                    "severity": "alert",
+                    "title": msg,
+                    "desc": "Replace this suspended starter in Tactics -> Starting XI before kick-off.",
+                })
             if not is_natural:
                 msg = f"OOP: {player['name']} ({player.get('role')}) in {slot_pos} slot"
                 tactical_flags.append(msg)
@@ -1082,6 +1254,167 @@ def analyze_tactics(
                 "desc": "Clear old opposition instructions in Tactics -> Opposition before your next match.",
             })
 
+    # Yellow-card accumulation risk across squad
+    discipline_risks: list[dict[str, Any]] = []
+    for player in squad_raw:
+        disc = _safe_dict(player, "discipline")
+        for comp_id in sorted(disc.keys()):
+            entry = disc.get(comp_id)
+            if not isinstance(entry, dict):
+                continue
+            yellows = entry.get("yellows") or 0
+            matches_left = entry.get("matchesLeft") or 0
+            if yellows >= YELLOW_RISK_THRESHOLD and matches_left == 0:
+                in_xi = player.get("id") in lineup_set
+                discipline_risks.append({
+                    "playerName": player.get("name"),
+                    "role": role_code(player),
+                    "competition": comp_id,
+                    "yellows": yellows,
+                    "inLineup": in_xi,
+                })
+                if in_xi:
+                    msg = f"Yellow Card Risk: {player['name']} on {yellows} yellows ({comp_id})"
+                    tactical_flags.append(msg)
+                    structured_actions.append({
+                        "id": f"tac:yellows:{slugify(player['name'])}:{slugify(comp_id)}",
+                        "tag": "Tactics",
+                        "severity": "warn",
+                        "title": msg,
+                        "desc": "Avoid hard tackling or rotate to manage suspension risk.",
+                    })
+    discipline_risks.sort(key=lambda r: (-r["yellows"], r["playerName"] or ""))
+
+    # Next-match tactical checks (referee strictness, pitch wear, fixture congestion)
+    if isinstance(next_match_preview, dict):
+        ref = next_match_preview.get("referee")
+        agg = (tactics.get("aggression") or "").upper()
+        if (
+            isinstance(ref, dict)
+            and isinstance(ref.get("strictness"), (int, float))
+            and ref["strictness"] >= STRICT_REFEREE_THRESHOLD
+            and agg in ("HARD", "AGGRESSIVE", "RECKLESS")
+        ):
+            msg = f"Strict Referee Risk: {ref.get('name') or 'Referee'} (strictness {round(ref['strictness'] * 100)}%) with {tactics.get('aggression')} aggression"
+            tactical_flags.append(msg)
+            structured_actions.append({
+                "id": "tac:referee-aggression",
+                "tag": "Tactics",
+                "severity": "warn",
+                "title": msg,
+                "desc": "Dial aggression back to Normal in Tactics to reduce card and penalty risk.",
+            })
+        pwear = next_match_preview.get("pitchWear")
+        buildup = (tactics.get("buildUp") or "").upper()
+        if isinstance(pwear, (int, float)) and pwear >= PITCH_WEAR_WARN and buildup == "SHORT":
+            msg = f"Heavy Pitch Wear ({round(pwear * 100)}%): short build-up may struggle on worn turf"
+            tactical_flags.append(msg)
+            structured_actions.append({
+                "id": "tac:pitch-wear",
+                "tag": "Tactics",
+                "severity": "info",
+                "title": msg,
+                "desc": "Consider a more direct build-up or relay pitch wear into match-day adjustments.",
+            })
+        days_next = next_match_preview.get("daysToFollowing")
+        if isinstance(days_next, int) and 0 <= days_next <= CONGESTION_MAX_DAYS:
+            msg = f"Fixture Congestion: only {days_next} day(s) between next two matches — plan rotation"
+            tactical_flags.append(msg)
+            structured_actions.append({
+                "id": "tac:congestion",
+                "tag": "Tactics",
+                "severity": "info",
+                "title": msg,
+                "desc": "Rotate tired starters and lower pressing/tempo to protect squad energy.",
+            })
+
+    # Set-piece taker audit (when abilityProfile.values exist)
+    plans = tactics.get("plans") or []
+    plan_open = tactics.get("planOpen")
+    active_plan = (
+        plans[plan_open]
+        if isinstance(plan_open, int) and 0 <= plan_open < len(plans) and isinstance(plans[plan_open], dict)
+        else {}
+    )
+    set_piece_specs = [
+        ("corners", "Corner", tactics.get("cornerTakerId") or active_plan.get("cornerTakerId"), "crossing"),
+        ("freeKicks", "Free Kick", tactics.get("freeKickTakerId") or active_plan.get("freeKickTakerId"), "freeKick"),
+        ("penalties", "Penalty", tactics.get("penaltyTakerId") or active_plan.get("penaltyTakerId"), "penalty"),
+    ]
+    set_piece_audit: dict[str, Any] | None = None
+    sp_results: dict[str, Any] = {}
+    for key_name, label, taker_id, attr_key in set_piece_specs:
+        xi_scores: list[tuple[float, str, str]] = []
+        for pid in lineup_ids:
+            pl = pid_to_player.get(pid)
+            if not pl:
+                continue
+            vals = _safe_dict(_safe_dict(pl, "abilityProfile"), "values")
+            v = vals.get(attr_key)
+            if isinstance(v, (int, float)):
+                xi_scores.append((float(v), pl.get("name") or pid, pid))
+        if not xi_scores and not taker_id:
+            continue
+        xi_scores.sort(key=lambda item: (-item[0], item[1]))
+        best = (
+            {"playerId": xi_scores[0][2], "name": xi_scores[0][1], "score": round(xi_scores[0][0])}
+            if xi_scores
+            else None
+        )
+        assigned = None
+        if taker_id:
+            tp = pid_to_player.get(taker_id)
+            t_vals = _safe_dict(_safe_dict(tp, "abilityProfile"), "values") if tp else {}
+            t_score = t_vals.get(attr_key)
+            assigned = {
+                "playerId": taker_id,
+                "name": pid_to_name.get(taker_id, taker_id),
+                "score": round(t_score) if isinstance(t_score, (int, float)) else None,
+                "inLineup": taker_id in lineup_set,
+            }
+            if best:
+                if taker_id not in lineup_set:
+                    msg = f"Set-Piece Taker Not in XI: {label} taker {assigned['name']} is not starting — top XI option is {best['name']} ({best['score']})"
+                    tactical_flags.append(msg)
+                    structured_actions.append({
+                        "id": f"tac:setpiece:{slugify(label)}",
+                        "tag": "Tactics",
+                        "severity": "info",
+                        "title": msg,
+                        "desc": "Update your set-piece taker in Tactics -> Set Pieces to a regular starter.",
+                    })
+                elif assigned["score"] is not None and best["score"] - assigned["score"] >= SET_PIECE_GAP_THRESHOLD:
+                    msg = f"Suboptimal {label} Taker: {assigned['name']} ({assigned['score']}) vs {best['name']} ({best['score']})"
+                    tactical_flags.append(msg)
+                    structured_actions.append({
+                        "id": f"tac:setpiece:{slugify(label)}",
+                        "tag": "Tactics",
+                        "severity": "info",
+                        "title": msg,
+                        "desc": f"Consider assigning {best['name']} to {label.lower()} duties in Tactics -> Set Pieces.",
+                    })
+        sp_results[key_name] = {"assigned": assigned, "bestXI": best}
+    if sp_results:
+        set_piece_audit = sp_results
+
+    # Plan B formation familiarity check
+    plan_b_idx = tactics.get("planB")
+    if isinstance(plan_b_idx, int) and 0 <= plan_b_idx < len(plans) and isinstance(plans[plan_b_idx], dict):
+        plan_b_form = plans[plan_b_idx].get("formation")
+        fam_map = _safe_dict(team, "familiarity")
+        if plan_b_form and plan_b_form != tactics.get("formation"):
+            fam_val = fam_map.get(f"F:{plan_b_form}")
+            if isinstance(fam_val, (int, float)) and fam_val < PLANB_FAMILIARITY_MIN:
+                msg = f"Low Plan B Familiarity: {plan_b_form} at {round(fam_val)}% — schedule match prep before switching"
+                tactical_flags.append(msg)
+                structured_actions.append({
+                    "id": f"tac:planb-familiarity:{slugify(plan_b_form)}",
+                    "tag": "Tactics",
+                    "severity": "info",
+                    "title": msg,
+                    "desc": "Build familiarity in training or cup/friendly matches before relying on Plan B.",
+                })
+
     tactics_digest = {
         "formation": tactics.get("formation"),
         "mentality": tactics.get("mentality"),
@@ -1096,14 +1429,19 @@ def analyze_tactics(
         "styleFit": team.get("styleFit"),
         "lineup": lineup_summary,
         "tacticalFlags": tactical_flags,
+        "disciplineRisks": discipline_risks,
+        "setPieceAudit": set_piece_audit,
         "bench": [pid_to_name.get(pid, pid) for pid in bench_ids],
-        "plansCount": len(tactics.get("plans") or []),
+        "plansCount": len(plans),
     }
     return tactics_digest, structured_actions
 
 
 def analyze_growth(
-    career: dict[str, Any], squad_raw: list[dict[str, Any]]
+    career: dict[str, Any],
+    squad_raw: list[dict[str, Any]],
+    team: dict[str, Any] | None = None,
+    next_match_preview: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     growth_rows: list[dict[str, Any]] = []
     dev_flags: list[str] = []
@@ -1193,10 +1531,80 @@ def analyze_growth(
             "desc": "Open Training -> Individual Focus and fill empty development slots.",
         })
 
+    # Training focus imbalance, injury risk & stuck recovery template
+    training = _safe_dict(team, "training") if isinstance(team, dict) else {}
+    focus = _safe_dict(training, "focus")
+    num_focus = {k: float(v) for k, v in focus.items() if isinstance(v, (int, float))}
+    neglected_groups: list[str] = []
+    if len(num_focus) >= 4:
+        max_v = max(num_focus.values())
+        min_v = min(num_focus.values())
+        neglected = sorted([k for k, v in num_focus.items() if v < 0.35])
+        if neglected and (max_v >= 0.70 or (max_v - min_v) >= 0.35):
+            neglected_groups = neglected
+            msg = f"Neglected Training Focus: {', '.join(neglected)} below 35% (peak {round(max_v * 100)}%)"
+            dev_flags.append(msg)
+            structured_actions.append({
+                "id": "dev:training-focus",
+                "tag": "Growth",
+                "severity": "warn",
+                "title": msg,
+                "desc": "Rebalance weekly training sessions in Training to lift neglected focus groups.",
+            })
+
+    fac_training = _safe_dict(_safe_dict(team, "facilities"), "training") if isinstance(team, dict) else {}
+    tr_risk = fac_training.get("risk")
+    if isinstance(tr_risk, (int, float)) and tr_risk >= TRAINING_RISK_WARN:
+        msg = f"Elevated Training Injury Risk: load risk at {round(tr_risk, 2)}x — ease session intensity"
+        dev_flags.append(msg)
+        structured_actions.append({
+            "id": "dev:training-risk",
+            "tag": "Growth",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Swap one heavy physical session for recovery or rest to lower injury risk.",
+        })
+
+    tr_template = training.get("template")
+    if tr_template == "RECOVERY":
+        lineup_ids = set(_safe_dict(career, "tactics").get("lineup") or [])
+        starter_energies = [
+            p.get("energy")
+            for p in squad_raw
+            if p.get("id") in lineup_ids and isinstance(p.get("energy"), (int, float))
+        ]
+        days_until = (
+            next_match_preview.get("daysUntil")
+            if isinstance(next_match_preview, dict)
+            else None
+        )
+        if (
+            starter_energies
+            and min(starter_energies) >= 85
+            and (sum(starter_energies) / len(starter_energies)) >= 90
+            and (days_until is None or days_until > 3)
+        ):
+            msg = "Recovery Training Active: squad energy is high with no imminent match — switch back to a development template"
+            dev_flags.append(msg)
+            structured_actions.append({
+                "id": "dev:training-recovery",
+                "tag": "Growth",
+                "severity": "info",
+                "title": msg,
+                "desc": "Open Training and switch from RECOVERY to an in-season development template.",
+            })
+
+    training_audit = {
+        "template": tr_template,
+        "risk": round(tr_risk, 2) if isinstance(tr_risk, (int, float)) else None,
+        "neglectedGroups": neglected_groups,
+    }
+
     growth_rows.sort(key=lambda x: (-x["potGap"], -x["rating"]))
     return {
         "flags": dev_flags,
         "activeFocusCount": active_focus_count,
+        "trainingAudit": training_audit,
         "players": growth_rows,
     }, structured_actions
 
@@ -1387,7 +1795,7 @@ def analyze_economy(
 
     finances = {
         "cash": cash,
-        "transferBudget": team.get("transferBudget"),
+        "transferBudget": _resolve_transfer_budget(team),
         "planCredit": team.get("planCredit"),
         "bankLoan": round(team.get("bankLoan") or 0),
         "loanWeeklyPayment": team.get("loanWeeklyPayment") or 0,
@@ -1543,12 +1951,23 @@ def extract_digest(
     season_year = career.get("seasonYear") or 0
     inbox_cutoff = recent_date_cutoff(calendar_date, days=90)
 
-    # Squad & expiring contracts (calendar-agnostic 365-day window)
+    # Squad & expiring contracts (calendar-agnostic 365-day window; net loan wages)
     squad = [player_stats_row(p, include_spoilers=True) for p in squad_raw]
     squad.sort(key=lambda x: (-(x.get("rating") or 0), -(x.get("potential") or 0)))
-    total_wages_yearly = sum(p["wageYearly"] for p in squad)
+    loaned_out_wage_weekly = sum(
+        (p.get("loanParentPays") or 0)
+        for tid, plist in players_map.items()
+        if tid != user_team_id and isinstance(plist, list)
+        for p in plist
+        if isinstance(p, dict) and p.get("loanFromTeamId") == user_team_id
+    )
+    total_wages_yearly = round(
+        (sum(p["clubWageWeekly"] for p in squad) + loaned_out_wage_weekly) * 52
+    )
     expiring = [
-        p for p in squad if is_expiring_contract(p.get("contractEnd"), calendar_date, season_year)
+        p
+        for p in squad
+        if not p["isLoan"] and is_expiring_contract(p.get("contractEnd"), calendar_date, season_year)
     ]
     unhappy = [p for p in squad if p["isUnhappyOrListed"] or p.get("morale", 100) < 55]
 
@@ -1600,7 +2019,7 @@ def extract_digest(
         })
 
     # Domain section builders
-    league_standings, recent_results, upcoming = build_standings_and_fixtures(
+    league_standings, recent_results, upcoming, next_match_preview = build_standings_and_fixtures(
         career, user_team_id, team.get("leagueId"), teams_by_id, players_map
     )
     next_opponent_id = upcoming[0].get("opponentId") if upcoming else None
@@ -1611,8 +2030,11 @@ def extract_digest(
         teams_by_id=teams_by_id,
         players_map=players_map,
         next_opponent_id=next_opponent_id,
+        next_match_preview=next_match_preview,
     )
-    growth_digest, dev_actions = analyze_growth(career, squad_raw)
+    growth_digest, dev_actions = analyze_growth(
+        career, squad_raw, team=team, next_match_preview=next_match_preview
+    )
     finances_digest, econ_actions = analyze_economy(career, team, total_wages_yearly, inbox_cutoff)
     market_digest, mkt_actions = analyze_market(squad, tactics_digest["lineup"])
 
@@ -1751,6 +2173,7 @@ def extract_digest(
         "leagueStandings": league_standings,
         "recentResults": recent_results,
         "upcomingFixtures": upcoming,
+        "nextMatchPreview": next_match_preview,
         "squadSummary": {
             "count": len(squad),
             "avgAge": round(sum(p.get("age") or 0 for p in squad) / len(squad), 1) if squad else 0,

@@ -30,9 +30,9 @@ When the user asks for quick next steps / "next 5 clicks", rank the 5 highest-im
 
 ### Mode A: Mid-Season Pulse / Tactical & Growth Check (default during the season)
 Deliver a tight chat report covering:
-1. **Standings & Form:** `leagueStandings.userRow` vs `club.boardTarget` / `club.boardExpectedRank`, plus `recentResults` (score, xG vs actual goals, MoM, away dips) and `upcomingFixtures`.
-2. **Formation & Role Fixes:** inspect `tactics.tacticalFlags`, `tactics.lineup`, `tactics.familiarity`, and `tactics.styleFit`. Flag out-of-position starters, footedness mismatches on `insideForward`/`touchline`, low-familiarity Plan B formations, and fatigued starters (`energy < 82%`) before heavy fixture runs. Recommend exact swaps (`role` / `slotInstruction` / starter).
-3. **Player Growth & Development Fixes:** inspect `growthAndDev.flags`, `growthAndDev.players`, and `training.focus`. Flag:
+1. **Standings & Form:** `leagueStandings.userRow` vs `club.boardTarget` / `club.boardExpectedRank`, plus `recentResults` (score, xG vs actual goals, MoM, away dips), `upcomingFixtures` (league, cup, continental, playoff), and `nextMatchPreview` (weather, pitch wear, referee strictness, derby flag, turnaround congestion).
+2. **Formation & Role Fixes:** inspect `tactics.tacticalFlags`, `tactics.lineup`, `tactics.disciplineRisks`, `tactics.setPieceAudit`, `tactics.familiarity`, and `tactics.styleFit`. Flag injured/suspended starters, 4+-yellow-card starters, out-of-position starters, footedness mismatches on `insideForward`/`touchline`, suboptimal set-piece takers, low-familiarity Plan B formations, strict-referee aggression traps, and fatigued starters (`energy < 82%`) before heavy fixture runs. Recommend exact swaps (`role` / `slotInstruction` / starter).
+3. **Player Growth & Development Fixes:** inspect `growthAndDev.flags`, `growthAndDev.trainingAudit`, `growthAndDev.players`, and `training.focus`. Flag:
    - Capped players holding an `individualGoal` focus slot (suggest highest-`potGap` young replacements).
    - High-`potGap` prospects (`age <= 22`, `potGap >= 8`) starved of minutes (start in favourable fixtures, move to reserves, or loan).
    - Unassigned focus slots (`activeFocusCount < 5`) and neglected training groups.

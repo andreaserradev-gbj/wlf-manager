@@ -8,6 +8,13 @@
   const MIN_FOCUS_SLOTS = 5;
   const MAX_MANAGER_SKILLS = 10;
   const EXPIRING_WINDOW_DAYS = 365;
+  const YELLOW_RISK_THRESHOLD = 4;
+  const STRICT_REFEREE_THRESHOLD = 0.75;
+  const PITCH_WEAR_WARN = 0.55;
+  const CONGESTION_MAX_DAYS = 3;
+  const SET_PIECE_GAP_THRESHOLD = 12;
+  const PLANB_FAMILIARITY_MIN = 60;
+  const TRAINING_RISK_WARN = 1.15;
 
   const SLOT_TO_ROLES = {
     GK: new Set(["GK", "POR"]),
@@ -463,6 +470,23 @@
     return formatIsoDateUtc(ms - days * 86400000);
   }
 
+  function daysBetween(dateA, dateB) {
+    if (!dateA || !dateB) return null;
+    const msA = parseIsoDateUtc(String(dateA));
+    const msB = parseIsoDateUtc(String(dateB));
+    if (msA === null || msB === null) return null;
+    return Math.round((msB - msA) / 86400000);
+  }
+
+  function resolveTransferBudget(team) {
+    const tb = getOrNull(team, "transferBudget");
+    if (isPlainObject(tb)) {
+      return isNumber(tb.own) ? pyRound(tb.own) : null;
+    }
+    if (isNumber(tb)) return tb;
+    return null;
+  }
+
   function isExpiringContract(contractEnd, calendarDate, seasonYear) {
     if (!contractEnd) return false;
     const endMs = parseIsoDateUtc(contractEnd);
@@ -502,6 +526,19 @@
       : null;
     const lastSeason = player.lastSeason;
     const role = roleCode(player);
+    const rawWage = player.wage || 0;
+    const loanParentPays = player.loanParentPays || 0;
+    const isLoan = Boolean(player.isLoan);
+    const clubWageWeekly = isLoan ? Math.max(0, rawWage - loanParentPays) : rawWage;
+    const rawInj = player.injury;
+    const injurySummary = isPlainObject(rawInj)
+      ? {
+          type: getOrNull(rawInj, "type"),
+          until: getOrNull(rawInj, "until"),
+          weeksRemaining: getOrNull(rawInj, "weeksRemaining"),
+          reinjury: Boolean(rawInj.reinjury),
+        }
+      : null;
     const row = {
       id: getOrNull(player, "id"),
       number: getOrNull(player, "number"),
@@ -515,20 +552,28 @@
       altRoles: Array.isArray(player.altRoles) ? player.altRoles : [],
       foot: getOrNull(player, "foot"),
       weakFoot: getOrNull(player, "weakFoot"),
-      wageYearly: pyRound((player.wage || 0) * 52),
-      wageWeekly: player.wage || 0,
+      wageYearly: pyRound(rawWage * 52),
+      wageWeekly: rawWage,
+      loanParentPays,
+      clubWageWeekly,
+      clubWageYearly: pyRound(clubWageWeekly * 52),
       value: player.value || 0,
       contractEnd: getOrNull(player, "contractEnd"),
       contractYears: getOrNull(player, "contractYears"),
+      loanEnd: getOrNull(player, "loanEnd"),
+      loanFromTeamId: getOrNull(player, "loanFromTeamId"),
+      loanRole: getOrNull(player, "loanRole"),
       morale: pyRound(player.morale || 0),
       energy: player.energy != null ? pyRound(player.energy) : null,
       injuredWeeks: player.injuredWeeks || 0,
+      injury: injurySummary,
+      suspendedMatches: player.suspendedMatches || 0,
       unsettled: Boolean(player.unsettled),
       unsettledReason: getOrNull(player, "unsettledReason"),
       transferRequest: Boolean(player.transferRequest),
       isTransferListed: Boolean(player.isTransferListed),
       isLoanListed: Boolean(player.isLoanListed),
-      isLoan: Boolean(player.isLoan),
+      isLoan,
       isUnhappyOrListed: isUnhappyOrListed(player),
       homegrown: Boolean(safeDict(player, "hg").club),
       individualGoal: getOrNull(player, "goal"),
@@ -766,7 +811,12 @@
         matchday: getOrNull(fx, "matchday"),
         leagueId: getOrNull(fx, "leagueId"),
         competitionType,
-        cupStage: competitionType === "cup" ? getOrNull(fx, "cupStage") : null,
+        cupStage:
+          competitionType === "cup" ||
+          competitionType === "continental" ||
+          competitionType === "playoff"
+            ? getOrNull(fx, "cupStage")
+            : null,
         home: isHome,
         opponent: oppName,
         score: `${gf}-${ga}`,
@@ -788,7 +838,7 @@
 
     const standingsAcc = {};
     const recentResults = [];
-    const upcoming = [];
+    const upcomingPairs = [];
 
     for (const fx of career.fixtures || []) {
       const homeId = fx.homeTeamId || fx.homeId;
@@ -844,41 +894,61 @@
         if (isPlayed) {
           recentResults.push(buildRecentResultRow(fx, isHome, oppId, "league"));
         } else if ((fx.date || "") >= calendarDate) {
-          upcoming.push({
-            date: getOrNull(fx, "date"),
-            matchday: getOrNull(fx, "matchday"),
-            round: getOrNull(fx, "round"),
-            home: isHome,
-            opponent: oppName,
-            opponentId: oppId,
-            leagueId: getOrNull(fx, "leagueId"),
-            competitionType: "league",
-            cupStage: null,
-          });
+          upcomingPairs.push([
+            {
+              date: getOrNull(fx, "date"),
+              matchday: getOrNull(fx, "matchday"),
+              round: getOrNull(fx, "round"),
+              home: isHome,
+              opponent: oppName,
+              opponentId: oppId,
+              leagueId: getOrNull(fx, "leagueId"),
+              competitionType: "league",
+              cupStage: null,
+            },
+            fx,
+          ]);
         }
       }
     }
 
-    const seenCupFxIds = new Set();
+    const extraFixtures = [];
+    const seenExtraFxIds = new Set();
     for (const cup of career.cups || []) {
       if (!isPlainObject(cup)) continue;
+      const compType = cup.continental ? "continental" : "cup";
       for (const fx of cup.fixtures || []) {
         if (!isPlainObject(fx)) continue;
         if (typeof fx.id === "string") {
-          if (seenCupFxIds.has(fx.id)) continue;
-          seenCupFxIds.add(fx.id);
+          if (seenExtraFxIds.has(fx.id)) continue;
+          seenExtraFxIds.add(fx.id);
         }
-        const homeId = fx.homeTeamId || fx.homeId;
-        const awayId = fx.awayTeamId || fx.awayId;
-        if (homeId !== userTeamId && awayId !== userTeamId) continue;
-        const isHome = homeId === userTeamId;
-        const oppId = isHome ? awayId : homeId;
-        const oppObj = teamsById[oppId] || {};
-        const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
-        if (fx.played === true) {
-          recentResults.push(buildRecentResultRow(fx, isHome, oppId, "cup"));
-        } else if ((fx.date || "") >= calendarDate) {
-          upcoming.push({
+        extraFixtures.push([fx, compType]);
+      }
+    }
+    const playoffs = safeDict(career, "divisionPlayoffs");
+    for (const fx of playoffs.fixtures || []) {
+      if (!isPlainObject(fx)) continue;
+      if (typeof fx.id === "string") {
+        if (seenExtraFxIds.has(fx.id)) continue;
+        seenExtraFxIds.add(fx.id);
+      }
+      extraFixtures.push([fx, "playoff"]);
+    }
+
+    for (const [fx, compType] of extraFixtures) {
+      const homeId = fx.homeTeamId || fx.homeId;
+      const awayId = fx.awayTeamId || fx.awayId;
+      if (homeId !== userTeamId && awayId !== userTeamId) continue;
+      const isHome = homeId === userTeamId;
+      const oppId = isHome ? awayId : homeId;
+      const oppObj = teamsById[oppId] || {};
+      const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
+      if (fx.played === true) {
+        recentResults.push(buildRecentResultRow(fx, isHome, oppId, compType));
+      } else if ((fx.date || "") >= calendarDate) {
+        upcomingPairs.push([
+          {
             date: getOrNull(fx, "date"),
             matchday: getOrNull(fx, "matchday"),
             round: getOrNull(fx, "round"),
@@ -886,25 +956,77 @@
             opponent: oppName,
             opponentId: oppId,
             leagueId: getOrNull(fx, "leagueId"),
-            competitionType: "cup",
+            competitionType: compType,
             cupStage: getOrNull(fx, "cupStage"),
-          });
-        }
+          },
+          fx,
+        ]);
       }
     }
 
-    upcoming.sort((a, b) => {
-      const c1 = cmpStr(a.date || "", b.date || "");
+    upcomingPairs.sort((a, b) => {
+      const c1 = cmpStr(a[0].date || "", b[0].date || "");
       if (c1 !== 0) return c1;
-      const c2 = cmpStr(a.competitionType || "", b.competitionType || "");
+      const c2 = cmpStr(a[0].competitionType || "", b[0].competitionType || "");
       if (c2 !== 0) return c2;
-      return cmpStr(a.opponent || "", b.opponent || "");
+      return cmpStr(a[0].opponent || "", b[0].opponent || "");
     });
+    const upcoming = upcomingPairs.map((pair) => pair[0]);
     recentResults.sort((a, b) => {
       const c1 = cmpStr(b.date || "", a.date || "");
       if (c1 !== 0) return c1;
       return cmpStr(b.competitionType || "", a.competitionType || "");
     });
+
+    let nextMatchPreview = null;
+    if (upcomingPairs.length) {
+      const [nextRow, nextRaw] = upcomingPairs[0];
+      const userTeam = teamsById[userTeamId] || {};
+      const rivalsSet = new Set(Array.isArray(userTeam.rivals) ? userTeam.rivals : []);
+      const refsById = {};
+      for (const r of career.referees || []) {
+        if (isPlainObject(r) && Object.prototype.hasOwnProperty.call(r, "id")) {
+          refsById[r.id] = r;
+        }
+      }
+      const refId = getOrNull(nextRaw, "refereeId");
+      const refObj = refId ? refsById[refId] : null;
+      let refereeInfo = null;
+      if (refObj) {
+        refereeInfo = {
+          id: getOrNull(refObj, "id"),
+          name: getOrNull(refObj, "name"),
+          strictness: isNumber(refObj.strictness) ? pyRound(refObj.strictness, 2) : null,
+          tolerance: isNumber(refObj.tolerance) ? pyRound(refObj.tolerance, 2) : null,
+          advantage: isNumber(refObj.advantage) ? pyRound(refObj.advantage, 2) : null,
+        };
+      }
+      let rawPitch = getOrNull(nextRaw, "pitch");
+      if (!isNumber(rawPitch)) {
+        const teamPitch = safeDict(userTeam, "pitch").wear;
+        rawPitch = nextRow.home && isNumber(teamPitch) ? teamPitch : null;
+      }
+      const daysToFollowing =
+        upcoming.length >= 2 ? daysBetween(nextRow.date, upcoming[1].date) : null;
+      nextMatchPreview = {
+        date: nextRow.date,
+        opponent: nextRow.opponent,
+        opponentId: nextRow.opponentId,
+        home: nextRow.home,
+        competitionType: nextRow.competitionType,
+        cupStage: nextRow.cupStage,
+        isDerby: rivalsSet.has(nextRow.opponentId),
+        daysUntil: daysBetween(calendarDate, nextRow.date),
+        daysToFollowing,
+        weather: getOrNull(nextRaw, "weather"),
+        temp: getOrNull(nextRaw, "temp"),
+        wind: getOrNull(nextRaw, "wind"),
+        pitchWear: isNumber(rawPitch) ? pyRound(rawPitch, 3) : null,
+        behindClosedDoors: Boolean(nextRaw.behindClosedDoors),
+        ticketsSold: getOrNull(nextRaw, "ticketsSold"),
+        referee: refereeInfo,
+      };
+    }
 
     const standingsRows = Object.values(standingsAcc);
     standingsRows.sort((a, b) => {
@@ -939,6 +1061,7 @@
       },
       recentResults.slice(0, 10),
       upcoming.slice(0, 6),
+      nextMatchPreview,
     ];
   }
 
@@ -955,7 +1078,26 @@
     return [rawX, rawY];
   }
 
-  function analyzeTactics(career, team, squadRaw, teamsById, playersMap, nextOpponentId) {
+  function playerSuspendedMatches(player) {
+    let susp = player.suspendedMatches || 0;
+    const disc = safeDict(player, "discipline");
+    for (const compData of Object.values(disc)) {
+      if (isPlainObject(compData)) {
+        const ml = compData.matchesLeft || 0;
+        if (ml > susp) susp = ml;
+      }
+    }
+    return susp;
+  }
+
+  function playerInjuredWeeks(player) {
+    const iw = player.injuredWeeks || 0;
+    const inj = safeDict(player, "injury");
+    const wr = inj.weeksRemaining || 0;
+    return Math.max(iw, wr);
+  }
+
+  function analyzeTactics(career, team, squadRaw, teamsById, playersMap, nextOpponentId, nextMatchPreview) {
     const tactics = safeDict(career, "tactics");
     const pidToPlayer = {};
     const pidToName = {};
@@ -973,6 +1115,7 @@
 
     const lineup = Array.isArray(tactics.lineup) ? tactics.lineup : [];
     const bench = Array.isArray(tactics.bench) ? tactics.bench : [];
+    const lineupSet = new Set(lineup);
     for (let i = 0; i < lineup.length; i++) {
       const pid = lineup[i];
       const slotObj = i < slots.length && isPlainObject(slots[i]) ? slots[i] : {};
@@ -1005,6 +1148,9 @@
         const rawEnergy = getOrNull(player, "energy");
         const energyVal = rawEnergy != null ? pyRound(rawEnergy) : null;
         const isFatigued = energyVal != null && energyVal < FATIGUE_THRESHOLD;
+        const injWeeks = playerInjuredWeeks(player);
+        const suspMatches = playerSuspendedMatches(player);
+        const isUnavailable = injWeeks > 0 || suspMatches > 0;
         Object.assign(rowInfo, {
           naturalRole: getOrNull(player, "role"),
           altRoles: Array.isArray(player.altRoles) ? player.altRoles : [],
@@ -1013,9 +1159,36 @@
           rating: getOrNull(player, "rating"),
           potential: getOrNull(player, "potential"),
           energy: energyVal,
+          injuredWeeks: injWeeks,
+          suspendedMatches: suspMatches,
           isNaturalFit: isNatural,
           isFatigued,
+          isUnavailable,
         });
+
+        if (injWeeks > 0) {
+          const injType = getOrNull(safeDict(player, "injury"), "type");
+          const detail = injType ? `${injType}, ${injWeeks}w` : `${injWeeks}w`;
+          const msg = `Unavailable Starter: ${player.name} injured (${detail})`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:unavailable:${slugify(player.name)}`,
+            tag: "Tactics",
+            severity: "alert",
+            title: msg,
+            desc: "Replace this injured starter in Tactics -> Starting XI before kick-off.",
+          });
+        } else if (suspMatches > 0) {
+          const msg = `Unavailable Starter: ${player.name} suspended (${suspMatches} match(es))`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:unavailable:${slugify(player.name)}`,
+            tag: "Tactics",
+            severity: "alert",
+            title: msg,
+            desc: "Replace this suspended starter in Tactics -> Starting XI before kick-off.",
+          });
+        }
 
         if (!isNatural) {
           const msg = `OOP: ${player.name} (${getOrNull(player, "role")}) in ${slotPos} slot`;
@@ -1130,7 +1303,6 @@
     }
 
     const captainId = getOrNull(tactics, "captainId");
-    const lineupSet = new Set(lineup);
     const benchSet = new Set(bench);
     if (
       captainId &&
@@ -1188,6 +1360,192 @@
       }
     }
 
+    // Yellow-card accumulation risk across squad
+    const disciplineRisks = [];
+    for (const player of squadRaw) {
+      const disc = safeDict(player, "discipline");
+      for (const compId of Object.keys(disc).sort(cmpStr)) {
+        const entry = disc[compId];
+        if (!isPlainObject(entry)) continue;
+        const yellows = entry.yellows || 0;
+        const matchesLeft = entry.matchesLeft || 0;
+        if (yellows >= YELLOW_RISK_THRESHOLD && matchesLeft === 0) {
+          const inXi = lineupSet.has(player.id);
+          disciplineRisks.push({
+            playerName: getOrNull(player, "name"),
+            role: roleCode(player),
+            competition: compId,
+            yellows,
+            inLineup: inXi,
+          });
+          if (inXi) {
+            const msg = `Yellow Card Risk: ${player.name} on ${yellows} yellows (${compId})`;
+            tacticalFlags.push(msg);
+            structuredActions.push({
+              id: `tac:yellows:${slugify(player.name)}:${slugify(compId)}`,
+              tag: "Tactics",
+              severity: "warn",
+              title: msg,
+              desc: "Avoid hard tackling or rotate to manage suspension risk.",
+            });
+          }
+        }
+      }
+    }
+    disciplineRisks.sort((a, b) => {
+      if (a.yellows !== b.yellows) return b.yellows - a.yellows;
+      return cmpStr(a.playerName || "", b.playerName || "");
+    });
+
+    // Next-match tactical checks (referee strictness, pitch wear, fixture congestion)
+    if (isPlainObject(nextMatchPreview)) {
+      const ref = nextMatchPreview.referee;
+      const agg = String(tactics.aggression || "").toUpperCase();
+      if (
+        isPlainObject(ref) &&
+        isNumber(ref.strictness) &&
+        ref.strictness >= STRICT_REFEREE_THRESHOLD &&
+        (agg === "HARD" || agg === "AGGRESSIVE" || agg === "RECKLESS")
+      ) {
+        const msg = `Strict Referee Risk: ${ref.name || "Referee"} (strictness ${pyRound(ref.strictness * 100)}%) with ${getOrNull(tactics, "aggression")} aggression`;
+        tacticalFlags.push(msg);
+        structuredActions.push({
+          id: "tac:referee-aggression",
+          tag: "Tactics",
+          severity: "warn",
+          title: msg,
+          desc: "Dial aggression back to Normal in Tactics to reduce card and penalty risk.",
+        });
+      }
+      const pwear = nextMatchPreview.pitchWear;
+      const buildup = String(tactics.buildUp || "").toUpperCase();
+      if (isNumber(pwear) && pwear >= PITCH_WEAR_WARN && buildup === "SHORT") {
+        const msg = `Heavy Pitch Wear (${pyRound(pwear * 100)}%): short build-up may struggle on worn turf`;
+        tacticalFlags.push(msg);
+        structuredActions.push({
+          id: "tac:pitch-wear",
+          tag: "Tactics",
+          severity: "info",
+          title: msg,
+          desc: "Consider a more direct build-up or relay pitch wear into match-day adjustments.",
+        });
+      }
+      const daysNext = nextMatchPreview.daysToFollowing;
+      if (typeof daysNext === "number" && Number.isInteger(daysNext) && daysNext >= 0 && daysNext <= CONGESTION_MAX_DAYS) {
+        const msg = `Fixture Congestion: only ${daysNext} day(s) between next two matches — plan rotation`;
+        tacticalFlags.push(msg);
+        structuredActions.push({
+          id: "tac:congestion",
+          tag: "Tactics",
+          severity: "info",
+          title: msg,
+          desc: "Rotate tired starters and lower pressing/tempo to protect squad energy.",
+        });
+      }
+    }
+
+    // Set-piece taker audit (when abilityProfile.values exist)
+    const plans = Array.isArray(tactics.plans) ? tactics.plans : [];
+    const planOpen = tactics.planOpen;
+    const activePlan =
+      typeof planOpen === "number" &&
+      Number.isInteger(planOpen) &&
+      planOpen >= 0 &&
+      planOpen < plans.length &&
+      isPlainObject(plans[planOpen])
+        ? plans[planOpen]
+        : {};
+    const setPieceSpecs = [
+      ["corners", "Corner", tactics.cornerTakerId || activePlan.cornerTakerId || null, "crossing"],
+      ["freeKicks", "Free Kick", tactics.freeKickTakerId || activePlan.freeKickTakerId || null, "freeKick"],
+      ["penalties", "Penalty", tactics.penaltyTakerId || activePlan.penaltyTakerId || null, "penalty"],
+    ];
+    let setPieceAudit = null;
+    const spResults = {};
+    for (const [keyName, label, takerId, attrKey] of setPieceSpecs) {
+      const xiScores = [];
+      for (const pid of lineup) {
+        const pl = pidToPlayer[pid];
+        if (!pl) continue;
+        const vals = safeDict(safeDict(pl, "abilityProfile"), "values");
+        const v = vals[attrKey];
+        if (isNumber(v)) {
+          xiScores.push([Number(v), pl.name || pid, pid]);
+        }
+      }
+      if (!xiScores.length && !takerId) continue;
+      xiScores.sort((a, b) => (b[0] !== a[0] ? b[0] - a[0] : cmpStr(a[1], b[1])));
+      const best = xiScores.length
+        ? { playerId: xiScores[0][2], name: xiScores[0][1], score: pyRound(xiScores[0][0]) }
+        : null;
+      let assigned = null;
+      if (takerId) {
+        const tp = pidToPlayer[takerId];
+        const tVals = tp ? safeDict(safeDict(tp, "abilityProfile"), "values") : {};
+        const tScore = tVals[attrKey];
+        assigned = {
+          playerId: takerId,
+          name: Object.prototype.hasOwnProperty.call(pidToName, takerId) ? pidToName[takerId] : takerId,
+          score: isNumber(tScore) ? pyRound(tScore) : null,
+          inLineup: lineupSet.has(takerId),
+        };
+        if (best) {
+          if (!lineupSet.has(takerId)) {
+            const msg = `Set-Piece Taker Not in XI: ${label} taker ${assigned.name} is not starting — top XI option is ${best.name} (${best.score})`;
+            tacticalFlags.push(msg);
+            structuredActions.push({
+              id: `tac:setpiece:${slugify(label)}`,
+              tag: "Tactics",
+              severity: "info",
+              title: msg,
+              desc: "Update your set-piece taker in Tactics -> Set Pieces to a regular starter.",
+            });
+          } else if (assigned.score != null && best.score - assigned.score >= SET_PIECE_GAP_THRESHOLD) {
+            const msg = `Suboptimal ${label} Taker: ${assigned.name} (${assigned.score}) vs ${best.name} (${best.score})`;
+            tacticalFlags.push(msg);
+            structuredActions.push({
+              id: `tac:setpiece:${slugify(label)}`,
+              tag: "Tactics",
+              severity: "info",
+              title: msg,
+              desc: `Consider assigning ${best.name} to ${label.toLowerCase()} duties in Tactics -> Set Pieces.`,
+            });
+          }
+        }
+      }
+      spResults[keyName] = { assigned, bestXI: best };
+    }
+    if (Object.keys(spResults).length) {
+      setPieceAudit = spResults;
+    }
+
+    // Plan B formation familiarity check
+    const planBIdx = tactics.planB;
+    if (
+      typeof planBIdx === "number" &&
+      Number.isInteger(planBIdx) &&
+      planBIdx >= 0 &&
+      planBIdx < plans.length &&
+      isPlainObject(plans[planBIdx])
+    ) {
+      const planBForm = plans[planBIdx].formation;
+      const famMap = safeDict(team, "familiarity");
+      if (planBForm && planBForm !== tactics.formation) {
+        const famVal = famMap[`F:${planBForm}`];
+        if (isNumber(famVal) && famVal < PLANB_FAMILIARITY_MIN) {
+          const msg = `Low Plan B Familiarity: ${planBForm} at ${pyRound(famVal)}% — schedule match prep before switching`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:planb-familiarity:${slugify(planBForm)}`,
+            tag: "Tactics",
+            severity: "info",
+            title: msg,
+            desc: "Build familiarity in training or cup/friendly matches before relying on Plan B.",
+          });
+        }
+      }
+    }
+
     const tacticsDigest = {
       formation: getOrNull(tactics, "formation"),
       mentality: getOrNull(tactics, "mentality"),
@@ -1205,15 +1563,17 @@
       styleFit: getOrNull(team, "styleFit"),
       lineup: lineupSummary,
       tacticalFlags,
+      disciplineRisks,
+      setPieceAudit,
       bench: bench.map((pid) =>
         Object.prototype.hasOwnProperty.call(pidToName, pid) ? pidToName[pid] : pid
       ),
-      plansCount: (Array.isArray(tactics.plans) ? tactics.plans : []).length,
+      plansCount: plans.length,
     };
     return [tacticsDigest, structuredActions];
   }
 
-  function analyzeGrowth(career, squadRaw) {
+  function analyzeGrowth(career, squadRaw, team, nextMatchPreview) {
     const growthRows = [];
     const devFlags = [];
     const structuredActions = [];
@@ -1316,6 +1676,82 @@
       });
     }
 
+    // Training focus imbalance, injury risk & stuck recovery template
+    const training = isPlainObject(team) ? safeDict(team, "training") : {};
+    const focus = safeDict(training, "focus");
+    const numFocus = {};
+    for (const [k, v] of Object.entries(focus)) {
+      if (isNumber(v)) numFocus[k] = Number(v);
+    }
+    const focusVals = Object.values(numFocus);
+    let neglectedGroups = [];
+    if (focusVals.length >= 4) {
+      const maxV = Math.max(...focusVals);
+      const minV = Math.min(...focusVals);
+      const neglected = Object.keys(numFocus)
+        .filter((k) => numFocus[k] < 0.35)
+        .sort(cmpStr);
+      if (neglected.length && (maxV >= 0.7 || maxV - minV >= 0.35)) {
+        neglectedGroups = neglected;
+        const msg = `Neglected Training Focus: ${neglected.join(", ")} below 35% (peak ${pyRound(maxV * 100)}%)`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: "dev:training-focus",
+          tag: "Growth",
+          severity: "warn",
+          title: msg,
+          desc: "Rebalance weekly training sessions in Training to lift neglected focus groups.",
+        });
+      }
+    }
+
+    const facTraining = isPlainObject(team)
+      ? safeDict(safeDict(team, "facilities"), "training")
+      : {};
+    const trRisk = getOrNull(facTraining, "risk");
+    if (isNumber(trRisk) && trRisk >= TRAINING_RISK_WARN) {
+      const msg = `Elevated Training Injury Risk: load risk at ${pyFloatStr(pyRound(trRisk, 2))}x — ease session intensity`;
+      devFlags.push(msg);
+      structuredActions.push({
+        id: "dev:training-risk",
+        tag: "Growth",
+        severity: "warn",
+        title: msg,
+        desc: "Swap one heavy physical session for recovery or rest to lower injury risk.",
+      });
+    }
+
+    const trTemplate = getOrNull(training, "template");
+    if (trTemplate === "RECOVERY") {
+      const lineupIds = new Set(Array.isArray(safeDict(career, "tactics").lineup) ? safeDict(career, "tactics").lineup : []);
+      const starterEnergies = squadRaw
+        .filter((p) => lineupIds.has(p.id) && isNumber(p.energy))
+        .map((p) => p.energy);
+      const daysUntil = isPlainObject(nextMatchPreview) ? nextMatchPreview.daysUntil : null;
+      if (
+        starterEnergies.length &&
+        Math.min(...starterEnergies) >= 85 &&
+        starterEnergies.reduce((a, b) => a + b, 0) / starterEnergies.length >= 90 &&
+        (daysUntil == null || daysUntil > 3)
+      ) {
+        const msg = "Recovery Training Active: squad energy is high with no imminent match — switch back to a development template";
+        devFlags.push(msg);
+        structuredActions.push({
+          id: "dev:training-recovery",
+          tag: "Growth",
+          severity: "info",
+          title: msg,
+          desc: "Open Training and switch from RECOVERY to an in-season development template.",
+        });
+      }
+    }
+
+    const trainingAudit = {
+      template: trTemplate,
+      risk: isNumber(trRisk) ? pyRound(trRisk, 2) : null,
+      neglectedGroups,
+    };
+
     growthRows.sort((a, b) => {
       if (a.potGap !== b.potGap) return b.potGap - a.potGap;
       return b.rating - a.rating;
@@ -1325,6 +1761,7 @@
       {
         flags: devFlags,
         activeFocusCount,
+        trainingAudit,
         players: growthRows,
       },
       structuredActions,
@@ -1535,7 +1972,7 @@
 
     const finances = {
       cash,
-      transferBudget: getOrNull(team, "transferBudget"),
+      transferBudget: resolveTransferBudget(team),
       planCredit: getOrNull(team, "planCredit"),
       bankLoan: pyRound(team.bankLoan || 0),
       loanWeeklyPayment: team.loanWeeklyPayment || 0,
@@ -1730,7 +2167,7 @@
     const seasonYear = career.seasonYear || 0;
     const inboxCutoff = recentDateCutoff(calendarDate, 90);
 
-    // Squad & expiring contracts
+    // Squad & expiring contracts (net loan wages)
     const squad = squadRaw.map((p) => playerStatsRow(p, true));
     squad.sort((a, b) => {
       const ra = -(a.rating || 0);
@@ -1738,9 +2175,20 @@
       if (ra !== rb) return ra - rb;
       return -(a.potential || 0) - -(b.potential || 0);
     });
-    const totalWagesYearly = squad.reduce((sum, p) => sum + p.wageYearly, 0);
-    const expiring = squad.filter((p) =>
-      isExpiringContract(p.contractEnd, calendarDate, seasonYear)
+    let loanedOutWageWeekly = 0;
+    for (const [tid, plist] of Object.entries(playersMap)) {
+      if (tid === userTeamId || !Array.isArray(plist)) continue;
+      for (const p of plist) {
+        if (isPlainObject(p) && p.loanFromTeamId === userTeamId) {
+          loanedOutWageWeekly += p.loanParentPays || 0;
+        }
+      }
+    }
+    const totalWagesYearly = pyRound(
+      (squad.reduce((sum, p) => sum + p.clubWageWeekly, 0) + loanedOutWageWeekly) * 52
+    );
+    const expiring = squad.filter(
+      (p) => !p.isLoan && isExpiringContract(p.contractEnd, calendarDate, seasonYear)
     );
     const unhappy = squad.filter(
       (p) => p.isUnhappyOrListed || (p.morale != null ? p.morale : 100) < 55
@@ -1801,7 +2249,7 @@
     }
 
     // Domain section builders
-    const [leagueStandings, recentResults, upcoming] = buildStandingsAndFixtures(
+    const [leagueStandings, recentResults, upcoming, nextMatchPreview] = buildStandingsAndFixtures(
       career,
       userTeamId,
       getOrNull(team, "leagueId"),
@@ -1815,9 +2263,10 @@
       squadRaw,
       teamsById,
       playersMap,
-      nextOpponentId
+      nextOpponentId,
+      nextMatchPreview
     );
-    const [growthDigest, devActions] = analyzeGrowth(career, squadRaw);
+    const [growthDigest, devActions] = analyzeGrowth(career, squadRaw, team, nextMatchPreview);
     const [financesDigest, econActions] = analyzeEconomy(
       career,
       team,
@@ -1980,6 +2429,7 @@
       leagueStandings,
       recentResults,
       upcomingFixtures: upcoming,
+      nextMatchPreview,
       squadSummary: {
         count: squad.length,
         avgAge: squad.length

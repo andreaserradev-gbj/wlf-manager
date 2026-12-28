@@ -424,6 +424,7 @@ section {
 .p-token.elite .p-dot { background: #fef08a; border-color: #854d0e; color: #422006; }
 .p-token.oop .p-dot   { background: var(--brass-soft); border-color: var(--brass); color: #78350f; }
 .p-token.tired .p-dot { background: var(--vermilion-soft); border-color: var(--vermilion); color: #881337; }
+.p-token.out .p-dot   { background: #fecdd3; border-color: #be123c; color: #881337; }
 
 .p-name {
   font-size: 11px;
@@ -453,6 +454,22 @@ section {
 
 .p-token.oop .p-sub   { color: #fde68a; }
 .p-token.tired .p-sub { color: #fda4af; }
+.p-token.out .p-sub   { color: #fecdd3; }
+
+.match-dossier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.match-dossier strong { color: var(--ink); font-weight: 600; }
 
 .plate-caption {
   display: flex;

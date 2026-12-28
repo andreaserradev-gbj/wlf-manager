@@ -308,6 +308,107 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
         self.assertFalse(delta_res["ok"])
         self.assertIn("careerBook", delta_res["error"])
 
+    def test_parity_wave1_matchday_loans_setpieces_and_training(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        team = career["teams"][0]
+        squad = career["playersMap"]["t1"]
+        team["transferBudget"] = {"window": "2026-07", "own": 1_250_499.6}
+        team["rivals"] = ["t2"]
+        team["familiarity"] = {"F:4-2-3-1": 95, "F:3-5-2": 42}
+        team["training"] = {
+            "template": "RECOVERY",
+            "focus": {
+                "endurance": 0.80,
+                "strength": 0.72,
+                "speed": 0.65,
+                "passing": 0.25,
+                "finishing": 0.20,
+                "crossing": 0.60,
+            },
+        }
+        team["facilities"] = {"training": {"risk": 1.24}}
+        squad[1]["isLoan"] = True
+        squad[1]["loanFromTeamId"] = "t2"
+        squad[1]["loanParentPays"] = 200
+        squad[1]["loanEnd"] = "2027-06-30"
+        career["playersMap"]["t2"].append({
+            "id": "lo1",
+            "name": "Loaned Out Kid",
+            "age": 20,
+            "role": "CM",
+            "rating": 64,
+            "potential": 76,
+            "wage": 300,
+            "loanFromTeamId": "t1",
+            "loanParentPays": 100,
+        })
+        squad[2]["energy"] = 95
+        squad[2]["injuredWeeks"] = 3
+        squad[2]["injury"] = {"type": "hamstring", "until": "2026-11-05", "weeksRemaining": 3, "reinjury": False}
+        squad[3]["suspendedMatches"] = 2
+        squad[4]["discipline"] = {"lg1": {"yellows": 4, "matchesLeft": 0}}
+        squad[5]["abilityProfile"] = {"values": {"crossing": 55, "freeKick": 50, "penalty": 52}}
+        squad[6]["abilityProfile"] = {"values": {"crossing": 84, "freeKick": 82, "penalty": 80}}
+        career["referees"] = [{"id": "ref_1", "name": "Strict Ref", "strictness": 0.85, "tolerance": 0.3, "advantage": 0.5}]
+        career["fixtures"][2]["date"] = "2026-10-20"
+        career["fixtures"][2]["weather"] = "rain"
+        career["fixtures"][2]["temp"] = 12
+        career["fixtures"][2]["pitch"] = 0.62
+        career["fixtures"][2]["refereeId"] = "ref_1"
+        career["cups"] = [
+            {
+                "id": "eur1",
+                "continental": "EUR1",
+                "fixtures": [
+                    {
+                        "id": "cont_1",
+                        "leagueId": "cup_eur1",
+                        "cupStage": "LEAGUE",
+                        "date": "2026-10-22",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t2",
+                        "played": False,
+                    }
+                ],
+            }
+        ]
+        career["divisionPlayoffs"] = {
+            "fixtures": [
+                {
+                    "id": "po_1",
+                    "leagueId": "po_lg1",
+                    "cupStage": "FINAL",
+                    "date": "2026-10-12",
+                    "homeTeamId": "t1",
+                    "awayTeamId": "t2",
+                    "played": True,
+                    "homeScore": 1,
+                    "awayScore": 0,
+                }
+            ]
+        }
+        career["tactics"]["aggression"] = "HARD"
+        career["tactics"]["buildUp"] = "SHORT"
+        career["tactics"]["planOpen"] = 0
+        career["tactics"]["planB"] = 1
+        career["tactics"]["plans"] = [
+            {"formation": "4-2-3-1", "cornerTakerId": "p6", "freeKickTakerId": "p12", "penaltyTakerId": "p7"},
+            {"formation": "3-5-2"},
+        ]
+
+        raw_gz = gzip.compress(json.dumps(sample, ensure_ascii=False).encode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "wave1.wlf"
+            save_path.write_bytes(raw_gz)
+            py_digest = extract_wlf.extract_digest(save_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                raw_gz,
+                extract_options={"includeSpoilers": False, "savePath": str(save_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["digest"], py_digest)
+
     def test_digest_json_passthrough_and_default_browser_source(self) -> None:
         sample = make_sample_save()
         with tempfile.TemporaryDirectory() as tmp:
