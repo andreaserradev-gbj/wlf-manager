@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.9.0 - 2026-12-28 — Command Rail + Split Inspector Dark UI Remake
+
+Replaces the single-page vertical scroll dashboard with a dark tactical desktop workbench featuring a fixed left Command Rail, 6 focused workspaces, and a master-detail right Inspector pane.
+
+### Changed
+
+- **Command Rail Navigation (`Pulse`, `Tactics`, `Squad`, `Dev & Loans`, `Market`, `Club`)** — Organizes every diagnostic domain into 6 dedicated URL-synced views (`?view=...`) with exception-only badge counts, a persistent To-Scout queue shortcut, and keyboard shortcuts (`1`–`6` to switch views, `/` to search, `Esc` to reset inspector).
+- **Master-Detail Split Inspector Pane** — Clicking any starter on the tactical pitch, squad player, recent match result, youth prospect, loanee, or Market Scanner target opens a full dossier on the right without modals or 11-column horizontal scrolling.
+- **Unified Market & Action Deep-Links** — Merges Positional Depth Audit (as clickable role filters), Shortlist Tracker, and the 8-channel Market Scanner into one Market view; Action Dispatch items now jump straight to their destination view with relevant filters pre-applied.
+- **Dark Tactical Workbench Theme** — Styled both standalone `--html` dashboards and the browser web app's sticky utility bar (`body.has-dashboard`) in matching dark slate surfaces with emerald/amber/rose/sky semantic cues.
+
+<details>
+<summary>Technical details</summary>
+
+- Rewrote `.agents/skills/wlf-season-planner/scripts/assets/dashboard.css` and `dashboard.js` with the 3-pane Command Rail + Workspace + Inspector architecture, exact digest field bindings (`slotX`/`slotY`, `playerName`, `isNaturalFit`, `setPieceAudit`, `xG`, `mentoring`, `loans`), match post-mortem inspector, and responsive drawer breakpoints (`<= 1200px` and `<= 880px`).
+- Updated `web/app.css` so the sticky `.utility-bar` switches seamlessly to dark styling when `body.has-dashboard` is active while preserving the landing page theme.
+
+</details>
+
 ## v0.8.0 - 2026-12-28 — All-Market Player Scanner & Scout Observation Queue
 
 Adds a fog-of-war-safe Market Scanner across every player market — both your scouting lists/known pool and open markets ready to put under scout observation — to the CLI, JSON digest, interactive HTML dashboard, and drag-and-drop web app.
@@ -186,6 +205,29 @@ Fixes three false-positive warnings discovered during live career play so your A
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.8.0 - 2026-12-28 — All-Market Player Scanner & Scout Observation Queue
+
+Adds a fog-of-war-safe Market Scanner across every player market — both your scouting lists/known pool and open markets ready to put under scout observation — to the CLI, JSON digest, interactive HTML dashboard, and drag-and-drop web app.
+
+### Added
+
+- **All-Market Player Scanner (`marketScanner`)** — Scans all clubs and free agents across 8 market channels: Shortlist & Watchlists, Scouted / Known Pool (`scouting.known` & assignment highlights), Transfer Listed & Distressed (`transferRequest` / `unsettled`), Free Agents, Expiring / Bosman (excluding `preContract`), Loan Market (`isLoanListed` plus young low-minute prospects at higher-reputation clubs), Affordable Release Clauses, and Open-Market Standouts.
+- **Strict Fog-of-War Open-Market Observation** — Keeps unscouted players' hidden `rating`, `potential`, `value`, and `wageYearly` masked by default and ranks open-market candidates strictly on public metadata (`reputation`, match `averageRating`, minutes, goals/assists, international caps, contract expiry, club reputation, and positional need fit) so you can identify players to send scouts to without spoilers.
+- **Interactive Dashboard Market Scanner & Observation Queue (`#sec-scanner`)** — Filter by market channel, knowledge scope (`All`, `Scouted only`, `Needs scouting`, `To Scout` queue), squad positional needs, position group, or text search; pin open-market targets to a persistent `localStorage` observation queue with one-click clipboard export.
+- **CLI Market Scan Mode (`--scan-market`)** — Print a structured Markdown market report right in the terminal with `--market-role`, `--market-max-age`, and `--market-limit` filters, plus a Market Scanner summary block in `--summary`.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `scan_markets`, `neededSlots` in `analyze_market`, `format_market_scan_report`, and CLI flags `--scan-market`, `--market-role`, `--market-max-age`, and `--market-limit` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py`, mirrored 1:1 in `web/wlf-extractor.js`.
+- Added the full-width `#sec-scanner` interactive Market Scanner ledger, pinned `localStorage` observation queue, clipboard export, and scoped table sort listeners in `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css`.
+- Updated `.agents/skills/wlf-season-planner/SKILL.md`, `.agents/skills/wlf-season-planner/references/game-mechanics.md`, `AGENTS.md`, and `README.md`, and added Python + Node parity and fog-of-war non-leakage tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.7.0...v0.8.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.7.0...v0.8.0)
 
 ## v0.7.0 - 2026-12-28 — Cash-Flow Burn Rate, Sell-On Radar, Club Climate & Manager Crew
 
