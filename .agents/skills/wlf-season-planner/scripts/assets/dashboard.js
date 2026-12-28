@@ -15,6 +15,7 @@
     Tactics: "cat-tactics",
     Growth: "cat-growth",
     Economy: "cat-economy",
+    Club: "cat-club",
     Contract: "cat-contract",
     Market: "cat-market",
   };
@@ -973,6 +974,9 @@
     (function renderEconomy() {
       const att = finances.lastSeasonAttendance || {};
       const econFlags = finances.economyFlags || [];
+      const climate = DIGEST.clubClimate || {};
+      const climateFlags = climate.flags || [];
+      const allEconFlags = econFlags.concat(climateFlags);
       const sponsorName = finances.activeSponsor
         ? (finances.activeSponsor.name || finances.activeSponsor.sponsor || JSON.stringify(finances.activeSponsor))
         : "None";
@@ -986,6 +990,43 @@
         ["Ticket price", finances.ticketPrice != null ? `${finances.ticketPrice} €` : "—"],
         ["Main sponsor", sponsorName],
       ];
+      if (finances.cashFlow) {
+        const cf = finances.cashFlow;
+        const netTxt = `${cf.weeklyNet >= 0 ? "+" : ""}${fmtMoney(cf.weeklyNet)} / wk`;
+        const runwayTxt = cf.runwayWeeks != null ? ` (~${cf.runwayWeeks}w runway)` : "";
+        rows.push(["Weekly cash flow", netTxt + runwayTxt]);
+      }
+      const projects = finances.projects || {};
+      const projParts = [];
+      if (projects.facility) {
+        projParts.push(`${projects.facility.kind} L${projects.facility.level || "?"} (ready ${projects.facility.ready || "?"})`);
+      }
+      if (projects.stadium) {
+        projParts.push(`${projects.stadium.kind} +${(projects.stadium.seats || 0).toLocaleString("en-US")} seats (ready ${projects.stadium.ready || "?"})`);
+      }
+      if (projParts.length) {
+        rows.push(["Active works", projParts.join("; ")]);
+      }
+      if (climate.supporters && climate.supporters.anger != null) {
+        rows.push(["Supporter anger", `${Math.round(climate.supporters.anger)}%${climate.supporters.form ? ` (form ${climate.supporters.form})` : ""}`]);
+      }
+
+      const sellOns = finances.sellOns || {};
+      const sellOnRows = []
+        .concat((sellOns.incoming || []).map((s) => ({
+          name: s.playerName,
+          dir: "Windfall",
+          club: s.club,
+          pct: `${s.sharePct}%`,
+          est: fmtMoney(s.estWindfall),
+        })))
+        .concat((sellOns.outgoing || []).map((s) => ({
+          name: s.playerName,
+          dir: "Cut owed",
+          club: s.holderClub,
+          pct: `${s.sharePct}%`,
+          est: fmtMoney(s.value),
+        })));
 
       $('[data-el="economy-grid"]').innerHTML = `
         <div>
@@ -996,15 +1037,37 @@
         </div>
         <div>
           <div class="col-head sub">
-            <h3>Economy Flags</h3>
-            ${econFlags.length ? badge(String(econFlags.length), "b-red") : '<span class="card-meta">None</span>'}
+            <h3>Economy &amp; Club Flags</h3>
+            ${allEconFlags.length ? badge(String(allEconFlags.length), "b-red") : '<span class="card-meta">None</span>'}
           </div>
           <div class="flag-box">
-            ${econFlags.length
-              ? `<ul class="flag-list">${econFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
+            ${allEconFlags.length
+              ? `<ul class="flag-list">${allEconFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
               : '<p class="empty-state">Finances, wage ratio, and stadium pricing look healthy.</p>'}
           </div>
         </div>
+        ${sellOnRows.length ? `
+          <div style="grid-column: 1 / -1">
+            <div class="col-head sub">
+              <h3>Active Sell-On Clauses</h3>
+              <span class="card-meta">${sellOnRows.length} clause${sellOnRows.length === 1 ? "" : "s"}</span>
+            </div>
+            <div class="ledger-box">
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Type</th><th>Counterparty</th><th>Share</th><th>Est. / Value</th></tr></thead>
+                <tbody>
+                  ${sellOnRows.slice(0, 10).map((r) => `<tr>
+                    <td><strong>${esc(r.name)}</strong></td>
+                    <td class="${r.dir === "Windfall" ? "t-good" : "t-amber"}">${esc(r.dir)}</td>
+                    <td>${esc(r.club || "—")}</td>
+                    <td>${esc(r.pct)}</td>
+                    <td>${esc(r.est)}</td>
+                  </tr>`).join("")}
+                </tbody>
+              </table></div>
+            </div>
+          </div>
+        ` : ""}
       `;
     })();
 

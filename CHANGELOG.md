@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.7.0 - 2026-12-28 — Cash-Flow Burn Rate, Sell-On Radar, Club Climate & Manager Crew
+
+Adds true weekly cash-flow burn & runway tracking, sell-on clause radar, granular commercial & project audits, supporter/federation sanctions alerts, and manager backroom crew & course tracking to both the CLI and web app.
+
+### Added
+
+- **Weekly cash-flow burn rate & runway (`finances.cashFlow`)** — Computes real weekly income/expense/net burn and weeks of cash runway from `weekInProgress`/`lastFinancialSummary` plus 6-month `cashBook` history, flagging tight runways (`< 26` weeks) and expiring parachute payment cliffs (`parachuteSeasons <= 1`).
+- **Sell-on clause radar (`finances.sellOns`)** — Tracks both incoming sell-on windfalls on former players and outgoing percentage cuts owed to previous clubs on current squad players, displayed in a dedicated dashboard table.
+- **Commercial slots, expiring sponsors & active works (`finances.sponsorAudit`, `finances.projects`)** — Audits `extraSponsors`, `standDeals`, `stadiumNameDeal`, `kitMaker`, and `activeSponsor` for open slots or final-year expiries, and surfaces active facility/stadium construction projects including temporarily closed seats.
+- **Club climate & federation sanctions (`clubClimate`)** — Tracks `supporters` anger/winless streaks and `federation` reports, fines, closed stands/doors, and `crowdPending` hearings with dedicated Action Dispatch warnings.
+- **Manager crew seats, courses & academy deep (`manager.crew`, `manager.courses`, `youth.academyDeep`)** — Flags unspent backroom crew seats, idle manager study/licence slots, and surfaces academy school level, specialists, and satellite partner counts.
+
+<details>
+<summary>Technical details</summary>
+
+- Extended `analyze_economy` / `analyzeEconomy` and added `analyze_club_climate` / `analyzeClubClimate`, `manager.crew`, `manager.courses`, `manager.personal`, and `youth.academyDeep` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css` with weekly cash flow, active works, supporter anger, Active Sell-On Clauses table, and `.cat-club` Action Dispatch styling.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.6.0 - 2026-12-28 — Loan Army Tracker, Fog-of-War Shortlist Hub & Promise Governance
 
 Adds loaned-out/loaned-in tracking with recall alerts, a fog-of-war-safe shortlist & scouting hub, role/media promise governance, release-clause poaching checks, and youth mentoring audits to both the CLI and web app.

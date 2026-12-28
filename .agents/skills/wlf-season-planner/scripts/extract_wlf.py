@@ -1800,6 +1800,8 @@ def analyze_economy(
     team: dict[str, Any],
     total_wages_yearly: int,
     inbox_cutoff: str,
+    teams_by_id: dict[str, dict[str, Any]] | None = None,
+    global_players: dict[str, tuple[dict[str, Any], str]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     seasons = _safe_dict(team, "growth").get("seasons") or []
     # Pick the most recent season with played home matches so pre-season empty rows don't hide attendance
@@ -1979,6 +1981,206 @@ def analyze_economy(
             "desc": "Track weekly repayments and consider early payoff once cash reserve is safe.",
         })
 
+    # Weekly cash-flow burn rate, runway & monthly cashBook summary
+    fin_src = _safe_dict(career, "weekInProgress") or _safe_dict(career, "lastFinancialSummary")
+    cash_flow: dict[str, Any] | None = None
+    if fin_src and (
+        isinstance(fin_src.get("netProfit"), (int, float))
+        or isinstance(fin_src.get("totalExpense"), (int, float))
+    ):
+        wk_inc = round(fin_src.get("totalIncome") or 0)
+        wk_exp = round(fin_src.get("totalExpense") or 0)
+        wk_net = round(fin_src.get("netProfit")) if isinstance(fin_src.get("netProfit"), (int, float)) else (wk_inc - wk_exp)
+        runway_weeks: int | None = None
+        if wk_net < 0:
+            runway_weeks = round(cash / abs(wk_net)) if cash > 0 else 0
+            if runway_weeks < 26:
+                msg = f"Cash Runway Tight: losing {abs(wk_net):,} €/wk (~{runway_weeks} weeks runway at current burn)"
+                economy_flags.append(msg)
+                structured_actions.append({
+                    "id": "econ:cash-runway",
+                    "tag": "Economy",
+                    "severity": "alert",
+                    "title": msg,
+                    "desc": "Cut weekly operating/wage costs or raise cash via player sales before reserves run dry.",
+                })
+        cash_book_months: list[dict[str, Any]] = []
+        raw_months = _safe_dict(team, "cashBook").get("m") or []
+        for m_row in raw_months[-6:]:
+            if isinstance(m_row, list) and len(m_row) >= 4 and isinstance(m_row[3], dict):
+                entry = m_row[3]
+                m_net = round(sum(v for v in entry.values() if isinstance(v, (int, float))))
+                cash_book_months.append({
+                    "month": m_row[0],
+                    "net": m_net,
+                    "wages": round(entry.get("w") or 0),
+                    "gate": round(entry.get("g") or 0),
+                    "transfersNet": round((entry.get("ti") or 0) + (entry.get("to") or 0)),
+                })
+        cash_flow = {
+            "weeklyIncome": wk_inc,
+            "weeklyExpense": wk_exp,
+            "weeklyNet": wk_net,
+            "operatingCosts": round(fin_src.get("operatingCosts") or 0),
+            "playerWages": round(fin_src.get("playerWages") or 0),
+            "loanPayment": round(fin_src.get("loanPayment") or 0),
+            "merchandiseRevenue": round(fin_src.get("merchandiseRevenue") or 0),
+            "tvAndSponsorRevenue": round(fin_src.get("tvAndSponsorRevenue") or 0),
+            "runwayWeeks": runway_weeks,
+            "monthlyHistory": cash_book_months,
+        }
+
+    # Parachute payment cliff check
+    parachute_weekly = team.get("parachuteWeekly") or 0
+    parachute_seasons = team.get("parachuteSeasons") or 0
+    if parachute_weekly > 0 and parachute_seasons <= 1:
+        msg = f"Parachute Payment Cliff: {round(parachute_weekly):,} €/wk ends after this season — prepare wage reductions"
+        economy_flags.append(msg)
+        structured_actions.append({
+            "id": "econ:parachute-cliff",
+            "tag": "Economy",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Plan wage cuts or promotion before parachute payments expire.",
+        })
+
+    # Active sell-on clauses (incoming windfalls & outgoing sale cuts)
+    user_tid = team.get("id")
+    sell_ons_in: list[dict[str, Any]] = []
+    sell_ons_out: list[dict[str, Any]] = []
+    gp = global_players or {}
+    tmap = teams_by_id or {}
+    for s in career.get("sellOns") or []:
+        if not isinstance(s, dict):
+            continue
+        share = s.get("share") or 0
+        pid = s.get("playerId")
+        if not pid or share <= 0:
+            continue
+        p_entry = gp.get(pid)
+        p_obj = p_entry[0] if p_entry else {}
+        p_name = p_obj.get("name") or pid
+        p_val = p_obj.get("value") or 0
+        if s.get("holder") == user_tid:
+            club_id = s.get("club")
+            club_name = p_entry[1] if p_entry else tmap.get(club_id, {}).get("name", club_id)
+            sell_ons_in.append({
+                "playerId": pid,
+                "playerName": p_name,
+                "club": club_name,
+                "value": p_val,
+                "sharePct": round(share * 100, 1),
+                "estWindfall": round(p_val * share),
+            })
+        elif s.get("club") == user_tid:
+            holder_id = s.get("holder")
+            holder_name = tmap.get(holder_id, {}).get("name", holder_id)
+            sell_ons_out.append({
+                "playerId": pid,
+                "playerName": p_name,
+                "holderClub": holder_name,
+                "value": p_val,
+                "sharePct": round(share * 100, 1),
+            })
+    sell_ons_in.sort(key=lambda x: (-x["estWindfall"], x["playerName"] or ""))
+    sell_ons_out.sort(key=lambda x: (-x["sharePct"], x["playerName"] or ""))
+
+    # Granular commercial & sponsor expiry audit
+    empty_extra_slots: list[str] = []
+    expiring_deals: list[dict[str, Any]] = []
+    raw_extra = team.get("extraSponsors")
+    if isinstance(raw_extra, dict):
+        for slot_k in ("back", "sleeve", "shorts", "training", "travel"):
+            deal = raw_extra.get(slot_k)
+            if not deal:
+                empty_extra_slots.append(slot_k)
+            elif isinstance(deal, dict):
+                yrs = deal.get("years")
+                if isinstance(yrs, (int, float)) and yrs <= 1:
+                    expiring_deals.append({"slot": slot_k, "name": deal.get("name") or slot_k, "years": yrs})
+    act_sp = team.get("activeSponsor")
+    if isinstance(act_sp, dict):
+        yrs = act_sp.get("durationYears") if "durationYears" in act_sp else act_sp.get("years")
+        if isinstance(yrs, (int, float)) and yrs <= 1:
+            expiring_deals.append({"slot": "main", "name": act_sp.get("name") or "Main", "years": yrs})
+    st_name_deal = team.get("stadiumNameDeal")
+    if isinstance(st_name_deal, dict):
+        yrs = st_name_deal.get("years")
+        if isinstance(yrs, (int, float)) and yrs <= 1:
+            expiring_deals.append({"slot": "naming", "name": st_name_deal.get("id") or "Naming", "years": yrs})
+    raw_stands = team.get("standDeals")
+    if isinstance(raw_stands, dict):
+        for st_k in sorted(raw_stands.keys()):
+            deal = raw_stands.get(st_k)
+            if isinstance(deal, dict):
+                yrs = deal.get("years")
+                if isinstance(yrs, (int, float)) and yrs <= 1:
+                    expiring_deals.append({"slot": st_k, "name": deal.get("id") or st_k, "years": yrs})
+    kit_mk = team.get("kitMaker")
+    if isinstance(kit_mk, dict):
+        yrs = kit_mk.get("years")
+        if isinstance(yrs, (int, float)) and yrs <= 1:
+            expiring_deals.append({"slot": "kitMaker", "name": kit_mk.get("id") or "Kit", "years": yrs})
+
+    if empty_extra_slots:
+        msg = f"Empty Commercial Slots: {', '.join(empty_extra_slots)} — check Sponsors tab"
+        economy_flags.append(msg)
+        structured_actions.append({
+            "id": "econ:empty-commercial-slots",
+            "tag": "Economy",
+            "severity": "info",
+            "title": msg,
+            "desc": "Fill open kit/training/travel sponsor slots for extra weekly commercial income.",
+        })
+    if len(expiring_deals) >= 2:
+        slots_preview = ", ".join(d["slot"] for d in expiring_deals[:4])
+        msg = f"Sponsors Expiring Soon: {len(expiring_deals)} deal(s) in final year ({slots_preview})"
+        economy_flags.append(msg)
+        structured_actions.append({
+            "id": "econ:expiring-sponsors",
+            "tag": "Economy",
+            "severity": "info",
+            "title": msg,
+            "desc": "Plan commercial renewals and avoid multi-year locks if promotion is likely.",
+        })
+
+    # Active facility & stadium expansion projects
+    fac_obj = _safe_dict(team, "facilities")
+    raw_fac_proj = fac_obj.get("project")
+    fac_project = (
+        {
+            "kind": raw_fac_proj.get("kind"),
+            "level": raw_fac_proj.get("level"),
+            "ready": raw_fac_proj.get("ready"),
+        }
+        if isinstance(raw_fac_proj, dict) and raw_fac_proj.get("kind")
+        else None
+    )
+    raw_stad_proj = _safe_dict(team, "growth").get("project")
+    stad_project = (
+        {
+            "kind": raw_stad_proj.get("kind"),
+            "seats": raw_stad_proj.get("seats") or 0,
+            "closed": raw_stad_proj.get("closed") or 0,
+            "ready": raw_stad_proj.get("ready"),
+        }
+        if isinstance(raw_stad_proj, dict) and raw_stad_proj.get("kind")
+        else None
+    )
+    if stad_project and stad_project["closed"] > 0:
+        msg = (
+            f"Stadium Works: {stad_project['closed']:,} seats closed until {stad_project['ready']} "
+            f"(+{stad_project['seats']:,} seats on completion)"
+        )
+        economy_flags.append(msg)
+        structured_actions.append({
+            "id": "econ:stadium-closed-seats",
+            "tag": "Economy",
+            "severity": "info",
+            "title": msg,
+            "desc": "Temporary capacity drop during stand construction will lower home gate receipts until completion.",
+        })
+
     finances = {
         "cash": cash,
         "transferBudget": _resolve_transfer_budget(team),
@@ -1996,6 +2198,8 @@ def analyze_economy(
         "broadcastWeekly": team.get("broadcastWeekly") or 0,
         "broadcastVariableYearly": team.get("broadcastVariableYearly") or 0,
         "operatingWeekly": team.get("operatingWeekly") or 0,
+        "parachuteWeekly": parachute_weekly,
+        "parachuteSeasons": parachute_seasons,
         "budgetSplit": team.get("budgetSplit"),
         "ticketPrice": team.get("ticketPrice"),
         "seasonTicketPrice": team.get("seasonTicketPrice"),
@@ -2017,9 +2221,90 @@ def analyze_economy(
         "autoSponsors": team.get("autoSponsors"),
         "facilities": team.get("facilities"),
         "lastFinancialSummary": career.get("lastFinancialSummary"),
+        "cashFlow": cash_flow,
+        "sellOns": {"incoming": sell_ons_in, "outgoing": sell_ons_out},
+        "sponsorAudit": {"emptyExtraSlots": empty_extra_slots, "expiringDeals": expiring_deals},
+        "projects": {
+            "facility": fac_project,
+            "stadium": stad_project,
+            "facilitiesFund": fac_obj.get("fund"),
+        },
         "economyFlags": economy_flags,
     }
     return finances, structured_actions
+
+
+def analyze_club_climate(
+    career: dict[str, Any], team: dict[str, Any], user_team_id: str, season_year: int
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    sup = _safe_dict(team, "supporters")
+    fed = _safe_dict(team, "federation")
+    pending = [
+        c
+        for c in (career.get("crowdPending") or [])
+        if isinstance(c, dict) and c.get("teamId") == user_team_id
+    ]
+    records = fed.get("records") or []
+    season_prefix = f"{season_year}-" if season_year else ""
+    season_fines = sum(
+        (r.get("fine") or 0)
+        for r in records
+        if isinstance(r, dict) and (not season_prefix or str(r.get("date") or "").startswith(season_prefix))
+    )
+
+    anger = sup.get("anger")
+    winless = sup.get("winless") or 0
+    reports = fed.get("reports") or 0
+    closed_stand = fed.get("closedStand") or 0
+    closed_doors = fed.get("closedDoors") or 0
+
+    flags: list[str] = []
+    structured_actions: list[dict[str, str]] = []
+
+    if (isinstance(anger, (int, float)) and anger >= 75) or winless >= 5:
+        anger_txt = f"{round(anger)}%" if isinstance(anger, (int, float)) else "n/a"
+        msg = f"Supporter Pressure High: anger {anger_txt} ({winless} winless, form {sup.get('form') or 'n/a'})"
+        flags.append(msg)
+        structured_actions.append({
+            "id": "club:fan-anger",
+            "tag": "Club",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Stabilize results, use measured press responses, and consider a team meeting.",
+        })
+
+    if closed_stand > 0 or closed_doors > 0 or reports >= 3 or pending:
+        sev = "alert" if (closed_stand > 0 or closed_doors > 0 or pending) else "warn"
+        msg = (
+            f"Federation Sanctions Risk: {reports} report(s), {len(pending)} pending case(s), "
+            f"closed stands/doors {closed_stand}/{closed_doors}"
+        )
+        flags.append(msg)
+        structured_actions.append({
+            "id": "club:federation-sanction",
+            "tag": "Club",
+            "severity": sev,
+            "title": msg,
+            "desc": "Crowd incidents risk fines or stadium/stand closures — watch federation hearings.",
+        })
+
+    return {
+        "supporters": {
+            "anger": round(anger, 1) if isinstance(anger, (int, float)) else None,
+            "board": round(sup["board"], 1) if isinstance(sup.get("board"), (int, float)) else None,
+            "manager": round(sup["manager"], 1) if isinstance(sup.get("manager"), (int, float)) else None,
+            "winless": winless,
+            "form": sup.get("form"),
+        } if sup else None,
+        "federation": {
+            "reports": reports,
+            "closedStand": closed_stand,
+            "closedDoors": closed_doors,
+            "seasonFines": round(season_fines),
+            "pendingCases": len(pending),
+        } if (fed or pending) else None,
+        "flags": flags,
+    }, structured_actions
 
 
 def analyze_market(
@@ -2204,6 +2489,19 @@ def extract_digest(
             "opponentRep": opp.get("reputation"),
         })
 
+    # Build global player index once (reused for sell-ons, shortlist & agent talks)
+    global_players: dict[str, tuple[dict[str, Any], str]] = {}
+    for tid, plist in players_map.items():
+        if not isinstance(plist, list):
+            continue
+        cname = teams_by_id.get(tid, {}).get("name", tid)
+        for p in plist:
+            if isinstance(p, dict) and p.get("id"):
+                global_players[p["id"]] = (p, cname)
+    for p in career.get("freeAgents") or []:
+        if isinstance(p, dict) and p.get("id") and p["id"] not in global_players:
+            global_players[p["id"]] = (p, "Free Agent")
+
     # Domain section builders
     league_standings, recent_results, upcoming, next_match_preview = build_standings_and_fixtures(
         career, user_team_id, team.get("leagueId"), teams_by_id, players_map
@@ -2221,7 +2519,17 @@ def extract_digest(
     growth_digest, dev_actions = analyze_growth(
         career, squad_raw, team=team, next_match_preview=next_match_preview
     )
-    finances_digest, econ_actions = analyze_economy(career, team, total_wages_yearly, inbox_cutoff)
+    finances_digest, econ_actions = analyze_economy(
+        career,
+        team,
+        total_wages_yearly,
+        inbox_cutoff,
+        teams_by_id=teams_by_id,
+        global_players=global_players,
+    )
+    club_climate_digest, climate_actions = analyze_club_climate(
+        career, team, user_team_id, season_year
+    )
     market_digest, mkt_actions = analyze_market(squad, tactics_digest["lineup"])
     loans_digest, loan_actions = analyze_loans(
         career,
@@ -2248,18 +2556,6 @@ def extract_digest(
         })
     fa_candidates.sort(key=lambda x: (-(x.get("rating") or 0), x.get("wageWeekly") or 0))
     fa_candidates = fa_candidates[:max_free_agents]
-
-    global_players: dict[str, tuple[dict[str, Any], str]] = {}
-    for tid, plist in players_map.items():
-        if not isinstance(plist, list):
-            continue
-        cname = teams_by_id.get(tid, {}).get("name", tid)
-        for p in plist:
-            if isinstance(p, dict) and p.get("id"):
-                global_players[p["id"]] = (p, cname)
-    for p in career.get("freeAgents") or []:
-        if isinstance(p, dict) and p.get("id") and p["id"] not in global_players:
-            global_players[p["id"]] = (p, "Free Agent")
 
     raw_agent_talks = _safe_dict(career, "agentTalks")
     agent_by_pid: dict[str, dict[str, Any]] = {}
@@ -2401,13 +2697,40 @@ def extract_digest(
     else:
         negotiations_list = []
 
-    # Manager contract & abilities
+    # Manager contract, abilities, crew seats, courses & personal
     manager = _safe_dict(career, "manager")
     skills = _safe_dict(manager, "skills")
     earned_pts = sum(e.get("points", 0) for e in (skills.get("earned") or []))
     taken_nodes = skills.get("nodes") or []
     remaining_skill_slots = max(0, MAX_MANAGER_SKILLS - len(taken_nodes))
     free_points = min(max(0, earned_pts - len(taken_nodes)), remaining_skill_slots)
+
+    crew_raw = _safe_dict(manager, "crew")
+    crew_seats = _safe_dict(crew_raw, "seats")
+    crew_earned = sum(
+        (e.get("points") or 0) for e in (crew_raw.get("earned") or []) if isinstance(e, dict)
+    )
+    crew_used = sum(int(v) for v in crew_seats.values() if isinstance(v, (int, float)))
+    free_crew_points = max(0, crew_earned - crew_used)
+
+    courses_raw = _safe_dict(manager, "courses")
+    courses_done = courses_raw.get("done") or []
+    courses_running = courses_raw.get("running") or []
+    licence_level = _safe_dict(manager, "licence").get("level")
+
+    academy_deep_raw = _safe_dict(academy, "deep")
+    academy_partners = academy.get("partners") or []
+    academy_deep = (
+        {
+            "prestige": academy_deep_raw.get("prestige"),
+            "school": academy_deep_raw.get("school"),
+            "specialistsCount": len(academy_deep_raw.get("specialists") or []),
+            "activeArcsCount": len(academy_deep_raw.get("activeArcs") or []),
+            "satellitePartnersCount": len(academy_partners),
+        }
+        if (academy_deep_raw or academy_partners)
+        else None
+    )
 
     # Recent high-priority / unread inbox alerts (calendar-agnostic 90-day window)
     inbox_alerts = [
@@ -2441,10 +2764,27 @@ def extract_digest(
             "title": f"Spend {free_points} unspent manager ability point(s)",
             "desc": "Open Manager -> Skills and allocate your free points.",
         })
+    if free_crew_points > 0:
+        action_items.append({
+            "id": "mgr:free-crew-points",
+            "tag": "Manager",
+            "severity": "gold",
+            "title": f"Allocate {free_crew_points} unspent backroom crew seat(s)",
+            "desc": "Open Manager -> Crew and assign earned backroom specialist seats.",
+        })
+    if courses_raw and len(courses_running) == 0 and (licence_level != "PRO" or len(courses_done) < 5):
+        action_items.append({
+            "id": "mgr:idle-course",
+            "tag": "Manager",
+            "severity": "info",
+            "title": f"Manager Study Slot Free: no course running (licence {licence_level or 'none'}, {len(courses_done)} completed)",
+            "desc": "Start a coaching licence or specialist course in Manager -> Courses.",
+        })
     action_items.extend(tac_actions)
     action_items.extend(dev_actions)
     action_items.extend(loan_actions)
     action_items.extend(econ_actions)
+    action_items.extend(climate_actions)
     action_items.extend(clause_actions)
     for player in renewal_priorities[:4]:
         action_items.append({
@@ -2508,11 +2848,28 @@ def extract_digest(
                 "freePoints": free_points,
                 "earnedLog": skills.get("earned"),
             },
+            "crew": {
+                "earnedPoints": crew_earned,
+                "allocatedSeats": crew_used,
+                "freeCrewPoints": free_crew_points,
+                "seats": crew_seats,
+            },
+            "courses": {
+                "licenceLevel": licence_level,
+                "doneCount": len(courses_done),
+                "running": courses_running,
+            },
+            "personal": {
+                "sponsorDeal": _safe_dict(manager, "personalSponsor").get("deal"),
+                "sideJobOffersCount": len(_safe_dict(manager, "sideJobs").get("offers") or []),
+                "jobOffersCount": len(manager.get("jobOffers") or []),
+            },
             "activePromises": active_promises,
         },
         "actionItems": action_items,
         "seasonReview": career.get("seasonReview"),
         "finances": finances_digest,
+        "clubClimate": club_climate_digest,
         "tactics": tactics_digest,
         "training": team.get("training"),
         "growthAndDev": growth_digest,
@@ -2548,6 +2905,7 @@ def extract_digest(
             "intakeBoys": intake_boys,
             "academyBoys": academy_boys,
             "academyDirector": academy.get("director"),
+            "academyDeep": academy_deep,
             "reserveSquadCount": len(reserve_squad),
             "topReserveProspects": reserve_squad[:15],
             "academySquadCount": len(academy_squad),

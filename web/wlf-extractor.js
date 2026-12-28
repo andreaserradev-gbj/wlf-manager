@@ -1962,7 +1962,7 @@
     ];
   }
 
-  function analyzeEconomy(career, team, totalWagesYearly, inboxCutoff) {
+  function analyzeEconomy(career, team, totalWagesYearly, inboxCutoff, teamsById, globalPlayers) {
     const seasons = safeDict(team, "growth").seasons || [];
     const playedSeasons = seasons.filter(
       (s) => isPlainObject(s) && (s.homeMatches || 0) > 0
@@ -2164,6 +2164,228 @@
       });
     }
 
+    // Weekly cash-flow burn rate, runway & monthly cashBook summary
+    const wip = safeDict(career, "weekInProgress");
+    const lfs = safeDict(career, "lastFinancialSummary");
+    const finSrc = !isEmptyObj(wip) ? wip : lfs;
+    let cashFlow = null;
+    if (!isEmptyObj(finSrc) && (isNumber(finSrc.netProfit) || isNumber(finSrc.totalExpense))) {
+      const wkInc = pyRound(finSrc.totalIncome || 0);
+      const wkExp = pyRound(finSrc.totalExpense || 0);
+      const wkNet = isNumber(finSrc.netProfit) ? pyRound(finSrc.netProfit) : wkInc - wkExp;
+      let runwayWeeks = null;
+      if (wkNet < 0) {
+        runwayWeeks = cash > 0 ? pyRound(cash / Math.abs(wkNet)) : 0;
+        if (runwayWeeks < 26) {
+          const msg = `Cash Runway Tight: losing ${fmtComma(Math.abs(wkNet))} €/wk (~${runwayWeeks} weeks runway at current burn)`;
+          economyFlags.push(msg);
+          structuredActions.push({
+            id: "econ:cash-runway",
+            tag: "Economy",
+            severity: "alert",
+            title: msg,
+            desc: "Cut weekly operating/wage costs or raise cash via player sales before reserves run dry.",
+          });
+        }
+      }
+      const cashBookMonths = [];
+      const rawMonths = safeDict(team, "cashBook").m || [];
+      for (const mRow of rawMonths.slice(-6)) {
+        if (Array.isArray(mRow) && mRow.length >= 4 && isPlainObject(mRow[3])) {
+          const entry = mRow[3];
+          let mSum = 0;
+          for (const v of Object.values(entry)) {
+            if (isNumber(v)) mSum += v;
+          }
+          cashBookMonths.push({
+            month: mRow[0],
+            net: pyRound(mSum),
+            wages: pyRound(entry.w || 0),
+            gate: pyRound(entry.g || 0),
+            transfersNet: pyRound((entry.ti || 0) + (entry.to || 0)),
+          });
+        }
+      }
+      cashFlow = {
+        weeklyIncome: wkInc,
+        weeklyExpense: wkExp,
+        weeklyNet: wkNet,
+        operatingCosts: pyRound(finSrc.operatingCosts || 0),
+        playerWages: pyRound(finSrc.playerWages || 0),
+        loanPayment: pyRound(finSrc.loanPayment || 0),
+        merchandiseRevenue: pyRound(finSrc.merchandiseRevenue || 0),
+        tvAndSponsorRevenue: pyRound(finSrc.tvAndSponsorRevenue || 0),
+        runwayWeeks,
+        monthlyHistory: cashBookMonths,
+      };
+    }
+
+    // Parachute payment cliff check
+    const parachuteWeekly = team.parachuteWeekly || 0;
+    const parachuteSeasons = team.parachuteSeasons || 0;
+    if (parachuteWeekly > 0 && parachuteSeasons <= 1) {
+      const msg = `Parachute Payment Cliff: ${fmtComma(pyRound(parachuteWeekly))} €/wk ends after this season — prepare wage reductions`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:parachute-cliff",
+        tag: "Economy",
+        severity: "warn",
+        title: msg,
+        desc: "Plan wage cuts or promotion before parachute payments expire.",
+      });
+    }
+
+    // Active sell-on clauses (incoming windfalls & outgoing sale cuts)
+    const userTid = getOrNull(team, "id");
+    const sellOnsIn = [];
+    const sellOnsOut = [];
+    const gp = globalPlayers || {};
+    const tmap = teamsById || {};
+    for (const s of career.sellOns || []) {
+      if (!isPlainObject(s)) continue;
+      const share = s.share || 0;
+      const pid = getOrNull(s, "playerId");
+      if (!pid || share <= 0) continue;
+      const pEntry = gp[pid];
+      const pObj = pEntry ? pEntry[0] : {};
+      const pName = pObj.name || pid;
+      const pVal = pObj.value || 0;
+      if (s.holder === userTid) {
+        const clubId = getOrNull(s, "club");
+        const clubName = pEntry
+          ? pEntry[1]
+          : (tmap[clubId] && tmap[clubId].name !== undefined ? tmap[clubId].name : clubId);
+        sellOnsIn.push({
+          playerId: pid,
+          playerName: pName,
+          club: clubName,
+          value: pVal,
+          sharePct: pyRound(share * 100, 1),
+          estWindfall: pyRound(pVal * share),
+        });
+      } else if (s.club === userTid) {
+        const holderId = getOrNull(s, "holder");
+        const holderName = tmap[holderId] && tmap[holderId].name !== undefined ? tmap[holderId].name : holderId;
+        sellOnsOut.push({
+          playerId: pid,
+          playerName: pName,
+          holderClub: holderName,
+          value: pVal,
+          sharePct: pyRound(share * 100, 1),
+        });
+      }
+    }
+    sellOnsIn.sort((a, b) => (a.estWindfall !== b.estWindfall ? b.estWindfall - a.estWindfall : cmpStr(a.playerName || "", b.playerName || "")));
+    sellOnsOut.sort((a, b) => (a.sharePct !== b.sharePct ? b.sharePct - a.sharePct : cmpStr(a.playerName || "", b.playerName || "")));
+
+    // Granular commercial & sponsor expiry audit
+    const emptyExtraSlots = [];
+    const expiringDeals = [];
+    const rawExtra = team.extraSponsors;
+    if (isPlainObject(rawExtra)) {
+      for (const slotK of ["back", "sleeve", "shorts", "training", "travel"]) {
+        const deal = rawExtra[slotK];
+        if (!deal) {
+          emptyExtraSlots.push(slotK);
+        } else if (isPlainObject(deal)) {
+          const yrs = deal.years;
+          if (isNumber(yrs) && yrs <= 1) {
+            expiringDeals.push({ slot: slotK, name: deal.name || slotK, years: yrs });
+          }
+        }
+      }
+    }
+    const actSp = team.activeSponsor;
+    if (isPlainObject(actSp)) {
+      const yrs = Object.prototype.hasOwnProperty.call(actSp, "durationYears") ? actSp.durationYears : actSp.years;
+      if (isNumber(yrs) && yrs <= 1) {
+        expiringDeals.push({ slot: "main", name: actSp.name || "Main", years: yrs });
+      }
+    }
+    const stNameDeal = team.stadiumNameDeal;
+    if (isPlainObject(stNameDeal)) {
+      const yrs = stNameDeal.years;
+      if (isNumber(yrs) && yrs <= 1) {
+        expiringDeals.push({ slot: "naming", name: stNameDeal.id || "Naming", years: yrs });
+      }
+    }
+    const rawStands = team.standDeals;
+    if (isPlainObject(rawStands)) {
+      for (const stK of Object.keys(rawStands).sort(cmpStr)) {
+        const deal = rawStands[stK];
+        if (isPlainObject(deal)) {
+          const yrs = deal.years;
+          if (isNumber(yrs) && yrs <= 1) {
+            expiringDeals.push({ slot: stK, name: deal.id || stK, years: yrs });
+          }
+        }
+      }
+    }
+    const kitMk = team.kitMaker;
+    if (isPlainObject(kitMk)) {
+      const yrs = kitMk.years;
+      if (isNumber(yrs) && yrs <= 1) {
+        expiringDeals.push({ slot: "kitMaker", name: kitMk.id || "Kit", years: yrs });
+      }
+    }
+
+    if (emptyExtraSlots.length) {
+      const msg = `Empty Commercial Slots: ${emptyExtraSlots.join(", ")} — check Sponsors tab`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:empty-commercial-slots",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Fill open kit/training/travel sponsor slots for extra weekly commercial income.",
+      });
+    }
+    if (expiringDeals.length >= 2) {
+      const slotsPreview = expiringDeals.slice(0, 4).map((d) => d.slot).join(", ");
+      const msg = `Sponsors Expiring Soon: ${expiringDeals.length} deal(s) in final year (${slotsPreview})`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:expiring-sponsors",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Plan commercial renewals and avoid multi-year locks if promotion is likely.",
+      });
+    }
+
+    // Active facility & stadium expansion projects
+    const facObj = safeDict(team, "facilities");
+    const rawFacProj = facObj.project;
+    const facProject =
+      isPlainObject(rawFacProj) && rawFacProj.kind
+        ? {
+            kind: getOrNull(rawFacProj, "kind"),
+            level: getOrNull(rawFacProj, "level"),
+            ready: getOrNull(rawFacProj, "ready"),
+          }
+        : null;
+    const rawStadProj = safeDict(team, "growth").project;
+    const stadProject =
+      isPlainObject(rawStadProj) && rawStadProj.kind
+        ? {
+            kind: getOrNull(rawStadProj, "kind"),
+            seats: rawStadProj.seats || 0,
+            closed: rawStadProj.closed || 0,
+            ready: getOrNull(rawStadProj, "ready"),
+          }
+        : null;
+    if (stadProject && stadProject.closed > 0) {
+      const msg = `Stadium Works: ${fmtComma(stadProject.closed)} seats closed until ${stadProject.ready === null ? "None" : stadProject.ready} (+${fmtComma(stadProject.seats)} seats on completion)`;
+      economyFlags.push(msg);
+      structuredActions.push({
+        id: "econ:stadium-closed-seats",
+        tag: "Economy",
+        severity: "info",
+        title: msg,
+        desc: "Temporary capacity drop during stand construction will lower home gate receipts until completion.",
+      });
+    }
+
     const finances = {
       cash,
       transferBudget: resolveTransferBudget(team),
@@ -2181,6 +2403,8 @@
       broadcastWeekly: team.broadcastWeekly || 0,
       broadcastVariableYearly: team.broadcastVariableYearly || 0,
       operatingWeekly: team.operatingWeekly || 0,
+      parachuteWeekly,
+      parachuteSeasons,
       budgetSplit: getOrNull(team, "budgetSplit"),
       ticketPrice: getOrNull(team, "ticketPrice"),
       seasonTicketPrice: getOrNull(team, "seasonTicketPrice"),
@@ -2202,9 +2426,93 @@
       autoSponsors: getOrNull(team, "autoSponsors"),
       facilities: getOrNull(team, "facilities"),
       lastFinancialSummary: getOrNull(career, "lastFinancialSummary"),
+      cashFlow,
+      sellOns: { incoming: sellOnsIn, outgoing: sellOnsOut },
+      sponsorAudit: { emptyExtraSlots, expiringDeals },
+      projects: {
+        facility: facProject,
+        stadium: stadProject,
+        facilitiesFund: getOrNull(facObj, "fund"),
+      },
       economyFlags,
     };
     return [finances, structuredActions];
+  }
+
+  function analyzeClubClimate(career, team, userTeamId, seasonYear) {
+    const sup = safeDict(team, "supporters");
+    const fed = safeDict(team, "federation");
+    const pending = (career.crowdPending || []).filter(
+      (c) => isPlainObject(c) && c.teamId === userTeamId
+    );
+    const records = Array.isArray(fed.records) ? fed.records : [];
+    const seasonPrefix = seasonYear ? `${seasonYear}-` : "";
+    let seasonFines = 0;
+    for (const r of records) {
+      if (isPlainObject(r) && (!seasonPrefix || String(r.date || "").startsWith(seasonPrefix))) {
+        seasonFines += r.fine || 0;
+      }
+    }
+
+    const anger = getOrNull(sup, "anger");
+    const winless = sup.winless || 0;
+    const reports = fed.reports || 0;
+    const closedStand = fed.closedStand || 0;
+    const closedDoors = fed.closedDoors || 0;
+
+    const flags = [];
+    const structuredActions = [];
+
+    if ((isNumber(anger) && anger >= 75) || winless >= 5) {
+      const angerTxt = isNumber(anger) ? `${pyRound(anger)}%` : "n/a";
+      const msg = `Supporter Pressure High: anger ${angerTxt} (${winless} winless, form ${sup.form || "n/a"})`;
+      flags.push(msg);
+      structuredActions.push({
+        id: "club:fan-anger",
+        tag: "Club",
+        severity: "warn",
+        title: msg,
+        desc: "Stabilize results, use measured press responses, and consider a team meeting.",
+      });
+    }
+
+    if (closedStand > 0 || closedDoors > 0 || reports >= 3 || pending.length > 0) {
+      const sev = closedStand > 0 || closedDoors > 0 || pending.length > 0 ? "alert" : "warn";
+      const msg = `Federation Sanctions Risk: ${reports} report(s), ${pending.length} pending case(s), closed stands/doors ${closedStand}/${closedDoors}`;
+      flags.push(msg);
+      structuredActions.push({
+        id: "club:federation-sanction",
+        tag: "Club",
+        severity: sev,
+        title: msg,
+        desc: "Crowd incidents risk fines or stadium/stand closures — watch federation hearings.",
+      });
+    }
+
+    return [
+      {
+        supporters: !isEmptyObj(sup)
+          ? {
+              anger: isNumber(anger) ? pyRound(anger, 1) : null,
+              board: isNumber(sup.board) ? pyRound(sup.board, 1) : null,
+              manager: isNumber(sup.manager) ? pyRound(sup.manager, 1) : null,
+              winless,
+              form: getOrNull(sup, "form"),
+            }
+          : null,
+        federation: !isEmptyObj(fed) || pending.length > 0
+          ? {
+              reports,
+              closedStand,
+              closedDoors,
+              seasonFines: pyRound(seasonFines),
+              pendingCases: pending.length,
+            }
+          : null,
+        flags,
+      },
+      structuredActions,
+    ];
   }
 
   function analyzeMarket(squad, lineupSummary) {
@@ -2442,6 +2750,23 @@
       });
     }
 
+    // Build global player index once (reused for sell-ons, shortlist & agent talks)
+    const globalPlayers = {};
+    for (const [tid, plist] of Object.entries(playersMap)) {
+      if (!Array.isArray(plist)) continue;
+      const cname = teamsById[tid] && teamsById[tid].name !== undefined ? teamsById[tid].name : tid;
+      for (const p of plist) {
+        if (isPlainObject(p) && p.id) {
+          globalPlayers[p.id] = [p, cname];
+        }
+      }
+    }
+    for (const p of career.freeAgents || []) {
+      if (isPlainObject(p) && p.id && !Object.prototype.hasOwnProperty.call(globalPlayers, p.id)) {
+        globalPlayers[p.id] = [p, "Free Agent"];
+      }
+    }
+
     // Domain section builders
     const [leagueStandings, recentResults, upcoming, nextMatchPreview] = buildStandingsAndFixtures(
       career,
@@ -2465,7 +2790,15 @@
       career,
       team,
       totalWagesYearly,
-      inboxCutoff
+      inboxCutoff,
+      teamsById,
+      globalPlayers
+    );
+    const [clubClimateDigest, climateActions] = analyzeClubClimate(
+      career,
+      team,
+      userTeamId,
+      seasonYear
     );
     const [marketDigest, mktActions] = analyzeMarket(squad, tacticsDigest.lineup);
     const [loansDigest, loanActions] = analyzeLoans(
@@ -2497,22 +2830,6 @@
       return (a.wageWeekly || 0) - (b.wageWeekly || 0);
     });
     const faSliced = faCandidates.slice(0, maxFreeAgents);
-
-    const globalPlayers = {};
-    for (const [tid, plist] of Object.entries(playersMap)) {
-      if (!Array.isArray(plist)) continue;
-      const cname = teamsById[tid] && teamsById[tid].name !== undefined ? teamsById[tid].name : tid;
-      for (const p of plist) {
-        if (isPlainObject(p) && p.id) {
-          globalPlayers[p.id] = [p, cname];
-        }
-      }
-    }
-    for (const p of career.freeAgents || []) {
-      if (isPlainObject(p) && p.id && !Object.prototype.hasOwnProperty.call(globalPlayers, p.id)) {
-        globalPlayers[p.id] = [p, "Free Agent"];
-      }
-    }
 
     const rawAgentTalks = safeDict(career, "agentTalks");
     const agentByPid = {};
@@ -2676,13 +2993,43 @@
       ? Object.values(rawNegotiations)
       : [];
 
-    // Manager contract & abilities
+    // Manager contract, abilities, crew seats, courses & personal
     const manager = safeDict(career, "manager");
     const skills = safeDict(manager, "skills");
     const earnedPts = (skills.earned || []).reduce((sum, e) => sum + ((e && e.points) || 0), 0);
     const takenNodes = Array.isArray(skills.nodes) ? skills.nodes : [];
     const remainingSkillSlots = Math.max(0, MAX_MANAGER_SKILLS - takenNodes.length);
     const freePoints = Math.min(Math.max(0, earnedPts - takenNodes.length), remainingSkillSlots);
+
+    const crewRaw = safeDict(manager, "crew");
+    const crewSeats = safeDict(crewRaw, "seats");
+    const crewEarned = (crewRaw.earned || []).reduce(
+      (sum, e) => sum + (isPlainObject(e) ? (e.points || 0) : 0),
+      0
+    );
+    let crewUsed = 0;
+    for (const v of Object.values(crewSeats)) {
+      if (isNumber(v)) crewUsed += Math.trunc(v);
+    }
+    const freeCrewPoints = Math.max(0, crewEarned - crewUsed);
+
+    const coursesRaw = safeDict(manager, "courses");
+    const coursesDone = Array.isArray(coursesRaw.done) ? coursesRaw.done : [];
+    const coursesRunning = Array.isArray(coursesRaw.running) ? coursesRaw.running : [];
+    const licenceLevel = getOrNull(safeDict(manager, "licence"), "level");
+
+    const academyDeepRaw = safeDict(academy, "deep");
+    const academyPartners = Array.isArray(academy.partners) ? academy.partners : [];
+    const academyDeep =
+      !isEmptyObj(academyDeepRaw) || academyPartners.length > 0
+        ? {
+            prestige: getOrNull(academyDeepRaw, "prestige"),
+            school: getOrNull(academyDeepRaw, "school"),
+            specialistsCount: (academyDeepRaw.specialists || []).length,
+            activeArcsCount: (academyDeepRaw.activeArcs || []).length,
+            satellitePartnersCount: academyPartners.length,
+          }
+        : null;
 
     // Recent high-priority / unread inbox alerts
     const inboxAlerts = (career.inboxMessages || [])
@@ -2723,10 +3070,33 @@
         desc: "Open Manager -> Skills and allocate your free points.",
       });
     }
+    if (freeCrewPoints > 0) {
+      actionItems.push({
+        id: "mgr:free-crew-points",
+        tag: "Manager",
+        severity: "gold",
+        title: `Allocate ${freeCrewPoints} unspent backroom crew seat(s)`,
+        desc: "Open Manager -> Crew and assign earned backroom specialist seats.",
+      });
+    }
+    if (
+      !isEmptyObj(coursesRaw) &&
+      coursesRunning.length === 0 &&
+      (licenceLevel !== "PRO" || coursesDone.length < 5)
+    ) {
+      actionItems.push({
+        id: "mgr:idle-course",
+        tag: "Manager",
+        severity: "info",
+        title: `Manager Study Slot Free: no course running (licence ${licenceLevel || "none"}, ${coursesDone.length} completed)`,
+        desc: "Start a coaching licence or specialist course in Manager -> Courses.",
+      });
+    }
     actionItems.push(...tacActions);
     actionItems.push(...devActions);
     actionItems.push(...loanActions);
     actionItems.push(...econActions);
+    actionItems.push(...climateActions);
     actionItems.push(...clauseActions);
     for (const player of renewalPriorities.slice(0, 4)) {
       actionItems.push({
@@ -2798,11 +3168,28 @@
           freePoints,
           earnedLog: getOrNull(skills, "earned"),
         },
+        crew: {
+          earnedPoints: crewEarned,
+          allocatedSeats: crewUsed,
+          freeCrewPoints,
+          seats: crewSeats,
+        },
+        courses: {
+          licenceLevel,
+          doneCount: coursesDone.length,
+          running: coursesRunning,
+        },
+        personal: {
+          sponsorDeal: getOrNull(safeDict(manager, "personalSponsor"), "deal"),
+          sideJobOffersCount: (safeDict(manager, "sideJobs").offers || []).length,
+          jobOffersCount: (manager.jobOffers || []).length,
+        },
         activePromises,
       },
       actionItems,
       seasonReview: getOrNull(career, "seasonReview"),
       finances: financesDigest,
+      clubClimate: clubClimateDigest,
       tactics: tacticsDigest,
       training: getOrNull(team, "training"),
       growthAndDev: growthDigest,
@@ -2840,6 +3227,7 @@
         intakeBoys,
         academyBoys,
         academyDirector: getOrNull(academy, "director"),
+        academyDeep,
         reserveSquadCount: reserveSquad.length,
         topReserveProspects: reserveSquad.slice(0, 15),
         academySquadCount: academySquad.length,
