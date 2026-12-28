@@ -1,84 +1,116 @@
 (function (globalScope) {
   "use strict";
 
-  const ROLE_CLASS_MAP = { GK: "r-gk", DEF: "r-def", MID: "r-mid", ATT: "r-att" };
   const SOURCE_LABEL_MAP = {
-    "indexeddb-live": "Live IndexedDB",
-    "cloud": "Cloud .wlf",
-    "json": "JSON save",
-    "gzip-json": "Gzip JSON",
-    "browser-file": "Browser file",
-    "digest-json": "Digest JSON",
+    cloud: "cloud/career.wlf",
+    "indexeddb-live": "IndexedDB live snapshot",
+    "browser-file": "Local save file",
+    "digest-json": "Pre-extracted digest.json",
   };
-  const TAG_CAT_MAP = {
-    Manager: "cat-manager",
+
+  const CAT_CLASS_MAP = {
     Tactics: "cat-tactics",
     Growth: "cat-growth",
     Economy: "cat-economy",
     Club: "cat-club",
     Contract: "cat-contract",
     Market: "cat-market",
+    Manager: "cat-manager",
   };
 
-  function esc(value) {
-    return String(value == null ? "" : value)
+  const TAG_TO_VIEW = {
+    Tactics: "tactics",
+    Growth: "dev",
+    Contract: "squad",
+    Market: "market",
+    Economy: "club",
+    Club: "club",
+    Manager: "club",
+  };
+
+  const MARKET_PILL = {
+    shortlist: ["Shortlist", "b-green"],
+    scouted: ["Scouted", "b-green"],
+    transfer_listed: ["Listed", "b-amber"],
+    free_agent: ["Free Agent", "b-blue"],
+    bosman: ["Bosman", "b-amber"],
+    loan: ["Loan", "b-blue"],
+    release_clause: ["Clause", "b-slate"],
+    open_market: ["Open Lead", "b-blue"],
+  };
+
+  const SOURCE_KNOW_LABEL = {
+    report: "Scout report",
+    mission: "Scout mission",
+    met: "Match obs.",
+    known: "Known",
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+      .replace(/"/g, "&quot;");
   }
 
   function clubInitials(name) {
-    const raw = String(name || "WLF");
-    const words = raw.replace(/-/g, " ").split(/\s+/).filter(Boolean);
-    if (words.length >= 2) {
-      return (words[0][0] + words[1][0]).toUpperCase();
-    }
-    return raw.slice(0, 3).toUpperCase();
+    const words = String(name || "WLF").replace(/-/g, " ").split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return String(name || "WLF").slice(0, 3).toUpperCase();
   }
 
-  function fmtMoney(amount) {
-    if (amount == null || Number.isNaN(Number(amount))) return "—";
-    const value = Number(amount);
-    if (Math.abs(value) >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M €";
-    if (Math.abs(value) >= 10_000) return Math.round(value / 1_000) + "k €";
-    return Math.round(value).toLocaleString("en-US") + " €";
+  function fmtMoney(n) {
+    if (n == null || Number.isNaN(Number(n))) return "—";
+    const num = Number(n);
+    const sign = num < 0 ? "-" : "";
+    const abs = Math.abs(num);
+    if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M €`;
+    if (abs >= 1e3) return `${sign}${Math.round(abs).toLocaleString("en-US")} €`;
+    return `${sign}${Math.round(abs)} €`;
   }
 
-  function ovrClass(rating, xiAvg) {
-    if (rating == null) return "";
-    if (rating >= Math.max(78, xiAvg + 5)) return "elite";
-    if (rating >= xiAvg) return "hi";
+  function fmtPot(pot) {
+    if (Array.isArray(pot) && pot.length === 2) return `${pot[0]}–${pot[1]}`;
+    if (pot != null && pot !== "") return String(pot);
     return "";
   }
 
-  function roleClass(roleGroup) {
-    return ROLE_CLASS_MAP[roleGroup] || "r-mid";
+  function badge(text, cls, title) {
+    return `<span class="badge ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
   }
 
-  function badge(text, cls, title) {
-    const titleAttr = title ? ` title="${esc(title)}"` : "";
-    return `<span class="badge ${cls}"${titleAttr}>${esc(text)}</span>`;
+  function roleClass(group) {
+    return { GK: "r-gk", DEF: "r-def", MID: "r-mid", ATT: "r-att" }[group] || "r-mid";
+  }
+
+  function ovrClass(val, xiAvg) {
+    if (val == null) return "";
+    if (val >= xiAvg + 5) return "elite";
+    if (val >= xiAvg) return "hi";
+    return "";
   }
 
   function readUrlState() {
     try {
-      const params = new URLSearchParams(window.location.search);
+      const p = new URLSearchParams(window.location.search);
       return {
-        filter: params.get("filter") || "all",
-        q: params.get("q") || "",
-        sort: params.get("sort") || "rating",
-        dir: params.get("dir") === "asc" ? 1 : -1,
+        view: p.get("view") || "pulse",
+        filter: p.get("filter") || "all",
+        q: p.get("q") || "",
+        sort: p.get("sort") || "rating",
+        dir: p.get("dir") === "asc" ? 1 : -1,
       };
     } catch (_) {
-      return { filter: "all", q: "", sort: "rating", dir: -1 };
+      return { view: "pulse", filter: "all", q: "", sort: "rating", dir: -1 };
     }
   }
 
   function writeUrlState(state) {
     try {
       const url = new URL(window.location.href);
+      if (state.view && state.view !== "pulse") url.searchParams.set("view", state.view);
+      else url.searchParams.delete("view");
       if (state.filter && state.filter !== "all") url.searchParams.set("filter", state.filter);
       else url.searchParams.delete("filter");
       if (state.q) url.searchParams.set("q", state.q);
@@ -91,214 +123,304 @@
     } catch (_) {}
   }
 
-  function buildShellHtml(clubName, initials, metaSource, metaSaved, footerNote) {
-    const sourceText = SOURCE_LABEL_MAP[metaSource] || metaSource;
+  function navIcon(key) {
+    const icons = {
+      pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+      tactics: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><circle cx="12" cy="12" r="3"/></svg>',
+      squad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+      dev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
+      market: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+      club: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-6h6v6"/></svg>',
+    };
+    return icons[key] || "";
+  }
+
+  function copyToClipboard(text, btnEl) {
+    if (!text) return;
+    const finish = () => {
+      if (!btnEl) return;
+      const prev = btnEl.textContent;
+      btnEl.textContent = "Copied";
+      setTimeout(() => { btnEl.textContent = prev; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(finish).catch(() => {});
+    } else {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand("copy"); finish(); } catch (_) {}
+      document.body.removeChild(area);
+    }
+  }
+
+  let activeKeyHandler = null;
+
+  function buildShellMarkup(club, meta, footerNote) {
+    const clubName = club.name || "World League Football Club";
+    const initials = clubInitials(clubName);
+    const sourceText = SOURCE_LABEL_MAP[meta.sourceKind] || meta.sourceKind || "save";
+    const savedShort = (meta.savedAt || "").slice(0, 16).replace("T", " ");
+
+    const navDefs = [
+      { key: "pulse", label: "Pulse" },
+      { key: "tactics", label: "Tactics" },
+      { key: "squad", label: "Squad" },
+      { key: "dev", label: "Dev & Loans" },
+      { key: "market", label: "Market" },
+      { key: "club", label: "Club" },
+    ];
+
     return `
-<div class="container">
-  <header class="scoreboard">
-    <div class="sb-rank" data-el="sb-rank"></div>
-    <div class="sb-club">
-      <div class="sb-club-top">
-        <div class="sb-crest" aria-hidden="true">${esc(initials)}</div>
-        <h1 data-el="hero-title">${esc(clubName)}</h1>
+<div class="mobile-nav" data-el="mobile-nav" aria-label="Views">
+  ${navDefs.map((n) => `<button type="button" class="btn" data-nav="${n.key}">${esc(n.label)}</button>`).join("")}
+</div>
+<div class="app-shell" data-el="app-shell">
+  <aside class="cmd-rail" aria-label="Workspace navigation">
+    <div class="rail-club">
+      <div class="rail-crest" aria-hidden="true">${esc(initials)}</div>
+      <div class="rail-club-info">
+        <div class="rail-club-name" title="${esc(clubName)}">${esc(clubName)}</div>
+        <div class="rail-club-sub" data-el="rail-club-sub"></div>
       </div>
-      <div class="sb-meta" data-el="hero-sub"></div>
     </div>
-    <div class="sb-xi" data-el="sb-xi"></div>
-  </header>
 
-  <div class="ledger-strip" data-el="kpi-grid"></div>
+    <nav class="rail-nav" data-el="rail-nav">
+      ${navDefs.map((n) => `
+        <button type="button" class="rail-item" data-nav="${n.key}">
+          ${navIcon(n.key)}
+          <span class="rail-label">${esc(n.label)}</span>
+          <span class="rail-count" data-rail-badge="${n.key}" style="display:none"></span>
+        </button>
+      `).join("")}
+    </nav>
 
-  <nav class="section-nav" data-el="section-nav" aria-label="Dashboard sections">
-    <a href="#sec-tactics" class="active">Tactics &amp; Dispatch</a>
-    <a href="#sec-season">Standings &amp; Form</a>
-    <a href="#sec-squad">Squad Ledger</a>
-    <a href="#sec-growth">Growth &amp; Youth</a>
-    <a href="#sec-economy">Economy &amp; Stadium</a>
-    <a href="#sec-market">Market &amp; Renewals</a>
-    <a href="#sec-scanner">Market Scanner</a>
-  </nav>
-
-  <section id="sec-tactics" class="spread-opening">
-    <div>
-      <div class="col-head">
-        <h2 data-el="pitch-title">Starting XI</h2>
-        <span class="card-meta" data-el="pitch-meta"></span>
+    <div class="rail-footer">
+      <button type="button" class="rail-queue-btn" data-el="rail-queue-btn" title="Open pinned scout observation targets">
+        <span>To Scout Queue</span>
+        <span class="badge b-blue" data-el="rail-queue-count">0</span>
+      </button>
+      <div data-el="rail-vitals"></div>
+      <div class="rail-meta">
+        <span>${esc(sourceText)}${footerNote ? " · " + esc(footerNote) : ""}</span>
+        <span>${savedShort ? "Saved " + esc(savedShort) : ""}</span>
       </div>
-      <div class="pitch-plate">
-        <div class="pitch" data-el="pitch">
-          <svg class="pitch-svg" viewBox="0 0 800 510" preserveAspectRatio="none" aria-hidden="true">
-            <rect class="pitch-stripe" x="0" y="0" width="800" height="51"/>
-            <rect class="pitch-stripe" x="0" y="102" width="800" height="51"/>
-            <rect class="pitch-stripe" x="0" y="204" width="800" height="51"/>
-            <rect class="pitch-stripe" x="0" y="306" width="800" height="51"/>
-            <rect class="pitch-stripe" x="0" y="408" width="800" height="51"/>
-            <rect class="pitch-line" x="18" y="18" width="764" height="474"/>
-            <line class="pitch-line" x1="18" y1="255" x2="782" y2="255"/>
-            <circle class="pitch-line" cx="400" cy="255" r="56"/>
-            <circle cx="400" cy="255" r="3" fill="rgba(245, 242, 235, 0.45)"/>
-            <rect class="pitch-line" x="210" y="18" width="380" height="86"/>
-            <rect class="pitch-line" x="305" y="18" width="190" height="36"/>
-            <path class="pitch-line" d="M 332 104 A 68 38 0 0 0 468 104"/>
-            <circle cx="400" cy="76" r="2.6" fill="rgba(245, 242, 235, 0.4)"/>
-            <rect class="pitch-line" x="210" y="406" width="380" height="86"/>
-            <rect class="pitch-line" x="305" y="456" width="190" height="36"/>
-            <path class="pitch-line" d="M 332 406 A 68 38 0 0 1 468 406"/>
-            <circle cx="400" cy="434" r="2.6" fill="rgba(245, 242, 235, 0.4)"/>
-          </svg>
+    </div>
+  </aside>
+
+  <main class="workspace" data-el="workspace">
+    <!-- VIEW 1: PULSE -->
+    <div class="view-panel" data-view="pulse">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title">Pulse</h1>
+          <span class="view-sub" data-el="pulse-sub"></span>
         </div>
-        <div class="plate-caption" data-el="pitch-caption"></div>
+        <div class="view-header-right" data-el="pulse-badges"></div>
       </div>
-      <div class="tactics-notes" data-el="tactics-side"></div>
+      <div class="kpi-strip" data-el="kpi-strip"></div>
+      <div class="grid-2-weighted">
+        <div class="surface" data-el="dispatch-card"></div>
+        <div style="display:flex;flex-direction:column;gap:18px" data-el="pulse-right"></div>
+      </div>
     </div>
 
-    <div id="sec-actions">
-      <div class="col-head">
-        <h2>Action Dispatch</h2>
-        <span class="card-meta" data-el="check-progress-lbl">0 of 0 resolved</span>
-      </div>
-      <div class="dispatch-bar">
-        <div class="progress-wrap">
-          <div class="progress-bar"><div class="progress-fill" data-el="check-progress-fill"></div></div>
+    <!-- VIEW 2: TACTICS -->
+    <div class="view-panel" data-view="tactics">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title" data-el="tactics-title">Tactics</h1>
+          <span class="view-sub" data-el="tactics-sub"></span>
         </div>
-        <button class="btn" type="button" data-el="reset-checks" title="Clear saved progress for this club and season">Reset checklist</button>
       </div>
-      <div data-el="checklist-body"></div>
-    </div>
-  </section>
-
-  <section id="sec-season">
-    <div class="sec-head">
-      <h2>Standings &amp; Form</h2>
-    </div>
-    <div class="grid-2" data-el="season-grid"></div>
-  </section>
-
-  <section id="sec-squad">
-    <div class="sec-head">
-      <h2>First-Team Squad Ledger</h2>
-      <span class="sec-note" data-el="squad-count-note"></span>
-    </div>
-    <div class="filter-bar" data-el="squad-filters">
-      <div class="filter-chips">
-        <button class="btn active" type="button" data-filter="all">All</button>
-        <button class="btn" type="button" data-filter="expiring">Expiring</button>
-        <button class="btn" type="button" data-filter="highpot" title="Players with potential at least 5 points above current OVR">High upside (+5)</button>
-        <button class="btn" type="button" data-filter="sell">Unhappy or listed</button>
-        <button class="btn" type="button" data-filter="youth">U21</button>
-      </div>
-      <div class="search-wrap">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-        </svg>
-        <input class="search-input" data-el="squad-search" type="search" placeholder="Search player or role..." aria-label="Search squad by player or role" />
-      </div>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th class="sortable" data-sort="name">Player <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="role">Role <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="age">Age <span class="sort-ind"></span></th>
-            <th class="sortable sorted" data-sort="rating">OVR <span class="sort-ind">▼</span></th>
-            <th class="sortable" data-sort="potential">POT <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="energy">Energy <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="morale">Morale <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="wageYearly">Wage / yr <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="value">Value <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="contractEnd">Contract <span class="sort-ind"></span></th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody data-el="squad-tbody"></tbody>
-      </table>
-      <div data-el="squad-more"></div>
-    </div>
-  </section>
-
-  <section id="sec-growth">
-    <div class="sec-head">
-      <h2>Growth &amp; Youth</h2>
-    </div>
-    <div class="grid-2" data-el="growth-grid"></div>
-  </section>
-
-  <section id="sec-economy">
-    <div class="sec-head">
-      <h2>Economy &amp; Stadium</h2>
-    </div>
-    <div class="grid-2" data-el="economy-grid"></div>
-  </section>
-
-  <section id="sec-market">
-    <div class="sec-head">
-      <h2>Market &amp; Renewals</h2>
-    </div>
-    <div class="grid-2" data-el="market-grid"></div>
-  </section>
-
-  <section id="sec-scanner">
-    <div class="sec-head">
-      <h2>Market Scanner</h2>
-      <span class="sec-note" data-el="scanner-meta"></span>
-    </div>
-    <div class="scanner-controls" data-el="scanner-controls">
-      <div class="filter-chips" data-el="scanner-channels"></div>
-      <div class="scanner-subbar">
-        <div class="filter-chips" data-el="scanner-scope">
-          <button class="btn active" type="button" data-scope="all">All targets</button>
-          <button class="btn" type="button" data-scope="scouted">Scouted only</button>
-          <button class="btn" type="button" data-scope="open" title="Unscouted open-market players to put under scout observation">Needs scouting</button>
-          <button class="btn" type="button" data-scope="queue" data-el="scanner-queue-btn">To Scout (0)</button>
-        </div>
-        <div class="scanner-right">
-          <button class="btn" type="button" data-el="scanner-needs-btn" style="display:none"></button>
-          <select class="filter-select" data-el="scanner-pos" aria-label="Filter market scanner by position group">
-            <option value="ALL">All positions</option>
-            <option value="GK">GK</option>
-            <option value="DEF">DEF</option>
-            <option value="MID">MID</option>
-            <option value="ATT">ATT</option>
-          </select>
-          <div class="search-wrap">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-            </svg>
-            <input class="search-input" data-el="scanner-search" type="search" placeholder="Search player, club, league, role..." aria-label="Search market scanner" />
+      <div class="grid-2-weighted">
+        <div class="surface">
+          <div class="surface-head">
+            <h3>Starting XI</h3>
+            <span class="surface-meta">Click any starter to inspect</span>
           </div>
-          <button class="btn" type="button" data-el="scanner-copy-queue" style="display:none" title="Copy pinned observation targets to clipboard">Copy queue</button>
+          <div class="pitch-wrap">
+            <div class="pitch" data-el="pitch">
+              <svg class="pitch-svg" viewBox="0 0 800 510" preserveAspectRatio="none" aria-hidden="true">
+                <rect class="pitch-stripe" x="0" y="0" width="800" height="51"/>
+                <rect class="pitch-stripe" x="0" y="102" width="800" height="51"/>
+                <rect class="pitch-stripe" x="0" y="204" width="800" height="51"/>
+                <rect class="pitch-stripe" x="0" y="306" width="800" height="51"/>
+                <rect class="pitch-stripe" x="0" y="408" width="800" height="51"/>
+                <rect class="pitch-line" x="18" y="18" width="764" height="474"/>
+                <line class="pitch-line" x1="18" y1="255" x2="782" y2="255"/>
+                <circle class="pitch-line" cx="400" cy="255" r="56"/>
+                <circle cx="400" cy="255" r="3" fill="rgba(231,237,245,0.4)"/>
+                <rect class="pitch-line" x="210" y="18" width="380" height="86"/>
+                <rect class="pitch-line" x="305" y="18" width="190" height="36"/>
+                <path class="pitch-line" d="M 332 104 A 68 38 0 0 0 468 104"/>
+                <rect class="pitch-line" x="210" y="406" width="380" height="86"/>
+                <rect class="pitch-line" x="305" y="456" width="190" height="36"/>
+                <path class="pitch-line" d="M 332 406 A 68 38 0 0 1 468 406"/>
+              </svg>
+            </div>
+            <div class="pitch-caption" data-el="pitch-caption"></div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:16px" data-el="tactics-side"></div>
+      </div>
+      <div class="grid-2" data-el="tactics-schedule"></div>
+    </div>
+
+    <!-- VIEW 3: SQUAD -->
+    <div class="view-panel" data-view="squad" id="sec-squad">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title">Squad</h1>
+          <span class="view-sub" data-el="squad-count-note"></span>
+        </div>
+        <div class="view-header-right">
+          <div class="seg-tabs" data-el="squad-subtabs">
+            <button type="button" class="seg-tab active" data-squad-tab="roster">First Team</button>
+            <button type="button" class="seg-tab" data-squad-tab="renewals">Priority Contract Renewals</button>
+            <button type="button" class="seg-tab" data-squad-tab="sells">Sell / Offload Candidates</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th title="Pin players to your Scout Observation queue">Pin</th>
-            <th class="sortable" data-sort="name">Player <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="club">Club &amp; League <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="role">Role <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="age">Age <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="rating">Scout / OVR <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="reputation">Public Profile <span class="sort-ind"></span></th>
-            <th class="sortable" data-sort="contractEnd">Fee / Contract <span class="sort-ind"></span></th>
-            <th class="sortable sorted" data-sort="scanScore">Markets &amp; Next Step <span class="sort-ind">▼</span></th>
-          </tr>
-        </thead>
-        <tbody data-el="scanner-tbody"></tbody>
-      </table>
-      <div data-el="scanner-more"></div>
-    </div>
-  </section>
 
-  <footer>
-    <span>WLF Manager (read-only companion for World League Football)${footerNote ? " — " + esc(footerNote) : ""}</span>
-    <span class="footer-meta" data-el="footer-meta">
-      <span>Source: ${esc(sourceText)}</span>
-      <span>Saved: ${esc(metaSaved)}</span>
-    </span>
-  </footer>
+      <div data-el="squad-roster-pane">
+        <div class="filter-bar" style="margin-bottom:12px" data-el="squad-filters">
+          <div class="filter-group">
+            <button class="btn active" type="button" data-filter="all">All</button>
+            <button class="btn" type="button" data-filter="expiring">Expiring</button>
+            <button class="btn" type="button" data-filter="highpot">High upside (+5)</button>
+            <button class="btn" type="button" data-filter="sell">Unhappy or listed</button>
+            <button class="btn" type="button" data-filter="youth">U21</button>
+          </div>
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input class="search-input" data-el="squad-search" type="search" placeholder="Search player or role..." aria-label="Search squad" />
+          </div>
+        </div>
+        <div class="surface">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="name">Player <span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="role">Role <span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="age">Age <span class="sort-ind"></span></th>
+                  <th class="sortable sorted" data-sort="rating">OVR / POT <span class="sort-ind">▼</span></th>
+                  <th class="sortable" data-sort="energy">Energy <span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="contractEnd">Contract &amp; Wage <span class="sort-ind"></span></th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody data-el="squad-tbody"></tbody>
+            </table>
+          </div>
+          <div data-el="squad-more"></div>
+        </div>
+      </div>
+
+      <div data-el="squad-renewals-pane" style="display:none"></div>
+      <div data-el="squad-sells-pane" style="display:none"></div>
+    </div>
+
+    <!-- VIEW 4: DEV & LOANS -->
+    <div class="view-panel" data-view="dev">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title">Development &amp; Loans</h1>
+          <span class="view-sub" data-el="dev-sub"></span>
+        </div>
+      </div>
+      <div class="kpi-strip" data-el="dev-kpi"></div>
+      <div class="grid-2" data-el="dev-grid"></div>
+    </div>
+
+    <!-- VIEW 5: MARKET & SCOUTING -->
+    <div class="view-panel" data-view="market" id="sec-scanner">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title">Market Scanner</h1>
+          <span class="view-sub" data-el="scanner-meta"></span>
+        </div>
+        <div class="view-header-right">
+          <button type="button" class="btn" data-el="toggle-depth-table">Positional Depth Audit</button>
+          <button type="button" class="btn" data-el="toggle-shortlist-panel">Shortlist Tracker</button>
+        </div>
+      </div>
+
+      <div class="needs-bar" data-el="market-needs-bar"></div>
+      <div data-el="depth-drawer" style="display:none"></div>
+      <div data-el="shortlist-drawer" style="display:none"></div>
+
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="filter-group" data-el="scanner-channels"></div>
+        <div class="filter-bar">
+          <div class="filter-group" data-el="scanner-scope">
+            <button class="btn active" type="button" data-scope="all">All targets</button>
+            <button class="btn" type="button" data-scope="scouted">Scouted</button>
+            <button class="btn" type="button" data-scope="open">Needs scouting</button>
+            <button class="btn" type="button" data-scope="queue" data-el="scanner-queue-btn">To Scout (0)</button>
+            <button class="btn" type="button" data-el="scanner-needs-btn" style="display:none"></button>
+          </div>
+          <div class="filter-group">
+            <select class="filter-select" data-el="scanner-pos" aria-label="Filter by position group">
+              <option value="ALL">All positions</option>
+              <option value="GK">GK</option>
+              <option value="DEF">DEF</option>
+              <option value="MID">MID</option>
+              <option value="ATT">ATT</option>
+            </select>
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input class="search-input" data-el="scanner-search" type="search" placeholder="Search player, club, league, role..." aria-label="Search market scanner" />
+            </div>
+            <button class="btn" type="button" data-el="scanner-copy-queue" style="display:none">Copy queue</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="surface">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th title="Pin to Scout Observation queue">Pin</th>
+                <th class="sortable" data-sort="name">Player <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="club">Club &amp; League <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="role">Role / Age <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="rating">Scout / Profile <span class="sort-ind"></span></th>
+                <th class="sortable sorted" data-sort="scanScore">Markets &amp; Next Step <span class="sort-ind">▼</span></th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody data-el="scanner-tbody"></tbody>
+          </table>
+        </div>
+        <div data-el="scanner-more"></div>
+      </div>
+    </div>
+
+    <!-- VIEW 6: CLUB & BOARDROOM -->
+    <div class="view-panel" data-view="club">
+      <div class="view-header">
+        <div class="view-header-left">
+          <h1 class="view-title">Club &amp; Boardroom</h1>
+          <span class="view-sub" data-el="club-sub"></span>
+        </div>
+      </div>
+      <div class="grid-2" data-el="club-grid"></div>
+    </div>
+  </main>
+
+  <aside class="inspector-pane" data-el="inspector-pane" aria-label="Detail inspector">
+    <div class="insp-header">
+      <span class="insp-header-title" data-el="insp-title">Inspector</span>
+      <button type="button" class="insp-close" data-el="insp-close" title="Reset / close inspector">&times;</button>
+    </div>
+    <div class="insp-body" data-el="insp-body"></div>
+  </aside>
 </div>`;
   }
 
@@ -313,444 +435,796 @@
     const manager = DIGEST.manager || {};
     const growth = DIGEST.growthAndDev || {};
     const market = DIGEST.marketAudit || {};
+    const scanner = DIGEST.marketScanner || {};
+    const scouting = DIGEST.scouting || {};
+    const loans = DIGEST.loans || {};
+    const youth = DIGEST.youth || {};
+    const climate = DIGEST.clubClimate || {};
     const standings = DIGEST.leagueStandings || {};
     const xiAvg = Number(market.xiAvgRating || 65);
-    const totalRounds = club.leagueTotalRounds || club.totalRounds;
-    const clubName = club.name || "World League Football Club";
-    const sourceKind = meta.sourceKind || "cloud";
-    const userRow = standings.userRow;
 
-    rootEl.innerHTML = buildShellHtml(
-      clubName,
-      clubInitials(clubName),
-      sourceKind || "unknown",
-      meta.savedAt || "n/a",
-      opts.footerNote || ""
-    );
+    rootEl.innerHTML = buildShellMarkup(club, meta, opts.footerNote);
 
     const $ = (sel) => rootEl.querySelector(sel);
-    const $$ = (sel) => rootEl.querySelectorAll(sel);
+    const $$ = (sel) => Array.from(rootEl.querySelectorAll(sel));
 
-    // Section nav active state + scroll spy
-    const navLinks = Array.from($$('[data-el="section-nav"] a'));
-    function setActiveNav(hash) {
-      navLinks.forEach((a) => {
-        a.classList.toggle("active", a.getAttribute("href") === hash);
+    const appShell = $('[data-el="app-shell"]');
+    const inspTitle = $('[data-el="insp-title"]');
+    const inspBody = $('[data-el="insp-body"]');
+
+    const allSquad = DIGEST.squad || [];
+    const squadById = {};
+    for (const p of allSquad) {
+      if (p.id) squadById[p.id] = p;
+      if (p.name) squadById[p.name] = p;
+    }
+    const allCands = Array.isArray(scanner.candidates) ? scanner.candidates : [];
+    const candById = {};
+    for (const c of allCands) {
+      if (c.id) candById[c.id] = c;
+    }
+    const expiringSet = new Set((DIGEST.expiringContracts || []).map((p) => p.id || p.name));
+
+    // Persistent localStorage state: Action Checklist + Scout Observation Queue
+    const checkKey = `wlf-checks:${club.id || club.name || "club"}:${club.seasonYear || "season"}`;
+    let savedChecks = {};
+    try { savedChecks = JSON.parse(window.localStorage.getItem(checkKey) || "{}"); } catch (_) {}
+    function saveChecks() {
+      try { window.localStorage.setItem(checkKey, JSON.stringify(savedChecks)); } catch (_) {}
+    }
+
+    const obsKey = `wlf-obs:${club.id || club.name || "club"}:${club.seasonYear || "season"}`;
+    let observedMap = {};
+    try { observedMap = JSON.parse(window.localStorage.getItem(obsKey) || "{}"); } catch (_) {}
+    function saveObserved() {
+      try { window.localStorage.setItem(obsKey, JSON.stringify(observedMap)); } catch (_) {}
+    }
+
+    let selectedEntity = null; // { kind: 'squad'|'market'|'loan'|'youth'|'match', data }
+    const urlState = readUrlState();
+    const validViews = new Set(["pulse", "tactics", "squad", "dev", "market", "club"]);
+    let activeView = validViews.has(urlState.view) ? urlState.view : "pulse";
+
+    // Squad & Market filter state (referenced by cross-view jumps)
+    let squadTab = "roster";
+    let currentFilter = ["all", "expiring", "highpot", "sell", "youth"].includes(urlState.filter) ? urlState.filter : "all";
+    let currentSearch = urlState.q || "";
+    let sortKey = ["name", "role", "age", "rating", "energy", "contractEnd"].includes(urlState.sort) ? urlState.sort : "rating";
+    let sortDir = urlState.dir;
+    let showAllSquad = false;
+
+    let activeChannel = "all";
+    let activeScope = "all";
+    let onlyNeeds = false;
+    let activeRoleChip = null;
+    let activePos = "ALL";
+    let scanQuery = "";
+    let scSortKey = "scanScore";
+    let scSortDir = -1;
+    let showAllScan = false;
+
+    function syncUrl() {
+      writeUrlState({ view: activeView, filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
+    }
+
+    function setActiveView(viewKey) {
+      activeView = validViews.has(viewKey) ? viewKey : "pulse";
+      $$(".view-panel").forEach((el) => el.classList.toggle("active", el.dataset.view === activeView));
+      $$("[data-nav]").forEach((btn) => btn.classList.toggle("active", btn.dataset.nav === activeView));
+      syncUrl();
+    }
+
+    function pinnedCandidates() {
+      return allCands.filter((c) => observedMap[c.id]);
+    }
+
+    function updateQueueBadges() {
+      const n = pinnedCandidates().length;
+      const rCnt = $('[data-el="rail-queue-count"]');
+      if (rCnt) rCnt.textContent = String(n);
+      const qBtn = $('[data-el="scanner-queue-btn"]');
+      if (qBtn) qBtn.textContent = `To Scout (${n})`;
+      const cBtn = $('[data-el="scanner-copy-queue"]');
+      if (cBtn) cBtn.style.display = n > 0 ? "" : "none";
+    }
+
+    function openInspectorDrawer() {
+      appShell.classList.add("inspector-open");
+    }
+
+    function closeInspectorDrawer() {
+      appShell.classList.remove("inspector-open");
+    }
+
+    function renderInspectorDefault() {
+      selectedEntity = null;
+      inspTitle.textContent = "Scout Queue & Shortcuts";
+      const pinned = pinnedCandidates();
+      const mgrSkills = manager.skills || {};
+      const mgrCrew = manager.crew || {};
+      const mgrCourses = manager.courses || {};
+
+      inspBody.innerHTML = `
+        <div>
+          <div class="insp-section-title">Scout Observation Queue (${pinned.length})</div>
+          ${pinned.length ? `
+            <div class="queue-list" data-el="insp-queue-list">
+              ${pinned.map((c) => `
+                <div class="queue-item" data-inspect-cand="${esc(c.id)}">
+                  <div class="queue-item-info">
+                    <div class="queue-item-name">${esc(c.name)} <span class="role-txt ${roleClass(c.roleGroup)}">${esc(c.role)}</span></div>
+                    <div class="queue-item-sub">${esc(c.club || "Free Agent")} · ${esc(c.actionHint || "")}</div>
+                  </div>
+                  <button type="button" class="btn" style="height:24px;padding:0 7px" data-unpin="${esc(c.id)}" title="Remove from queue">&times;</button>
+                </div>
+              `).join("")}
+            </div>
+            <div style="display:flex;gap:6px;margin-top:8px">
+              <button type="button" class="btn btn-primary" style="flex:1" data-el="insp-copy-queue">Copy queue</button>
+              <button type="button" class="btn" data-el="insp-clear-queue">Clear</button>
+            </div>
+          ` : `
+            <p class="empty-state" style="padding:10px;background:var(--bg-surface);border:1px solid var(--border);border-radius:6px">
+              Pin players in Market Scanner to build your in-game scout observation list. Click any player row anywhere to inspect full details here.
+            </p>
+          `}
+        </div>
+
+        <div>
+          <div class="insp-section-title">Manager Snapshot</div>
+          <div class="insp-kv">
+            <dl class="kv-list">
+              <div class="kv-row"><dt>Manager</dt><dd>${esc(manager.name || "—")}</dd></div>
+              <div class="kv-row"><dt>Board confidence</dt><dd>${manager.boardConfidence != null ? esc(manager.boardConfidence) + "%" : "—"}</dd></div>
+              <div class="kv-row"><dt>Abilities</dt><dd>${(mgrSkills.takenNodes || []).length} taken${mgrSkills.freePoints ? ` (${mgrSkills.freePoints} free)` : ""}</dd></div>
+              <div class="kv-row"><dt>Crew seats</dt><dd>${mgrCrew.allocatedSeats || 0} allocated${mgrCrew.freeCrewPoints ? ` (${mgrCrew.freeCrewPoints} free)` : ""}</dd></div>
+              <div class="kv-row"><dt>Licence</dt><dd>${esc(mgrCourses.licenceLevel || "None")}</dd></div>
+            </dl>
+          </div>
+        </div>
+
+        <div>
+          <div class="insp-section-title">Shortcuts</div>
+          <div class="kbd-hint">
+            <span><kbd>1</kbd>–<kbd>6</kbd> Switch views</span>
+            <span><kbd>/</kbd> Search</span>
+            <span><kbd>Esc</kbd> Reset inspector</span>
+          </div>
+        </div>
+      `;
+
+      inspBody.querySelectorAll("[data-inspect-cand]").forEach((el) => {
+        el.addEventListener("click", (e) => {
+          if (e.target.closest("[data-unpin]")) return;
+          const c = candById[el.dataset.inspectCand];
+          if (c) inspectMarketCandidate(c);
+        });
+      });
+      inspBody.querySelectorAll("[data-unpin]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          delete observedMap[btn.dataset.unpin];
+          saveObserved();
+          updateQueueBadges();
+          drawScanner();
+          renderInspectorDefault();
+        });
+      });
+      const copyBtn = inspBody.querySelector('[data-el="insp-copy-queue"]');
+      if (copyBtn) {
+        copyBtn.addEventListener("click", () => {
+          const text = pinnedCandidates()
+            .map((c) => `${c.name} (${c.role}, ${c.age != null ? c.age + "yo" : "?"}) — ${c.club || "Free Agent"} [${(c.markets || []).join(", ")}] -> ${c.actionHint}`)
+            .join("\n");
+          copyToClipboard(text, copyBtn);
+        });
+      }
+      const clearBtn = inspBody.querySelector('[data-el="insp-clear-queue"]');
+      if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+          observedMap = {};
+          saveObserved();
+          updateQueueBadges();
+          drawScanner();
+          renderInspectorDefault();
+        });
+      }
+    }
+
+    function inspectSquadPlayer(p, extraNote) {
+      if (!p) return;
+      selectedEntity = { kind: "squad", data: p };
+      openInspectorDrawer();
+      inspTitle.textContent = "Squad Player";
+
+      const cs = p.currentSeason || {};
+      const wageShown = p.isLoan && p.clubWageYearly != null ? p.clubWageYearly : p.wageYearly;
+      const flags = [];
+      if (expiringSet.has(p.id || p.name)) flags.push(badge("Expiring", "b-amber"));
+      if (p.unsettled || p.transferRequest) flags.push(badge("Unhappy", "b-red"));
+      if (p.isTransferListed) flags.push(badge("Transfer Listed", "b-red"));
+      if (p.injuredWeeks > 0) flags.push(badge(`Injured ${p.injuredWeeks}w`, "b-red"));
+      if (p.suspendedMatches > 0) flags.push(badge(`Suspended ${p.suspendedMatches}m`, "b-red"));
+      if (!p.isLoan && p.releaseClauseFee && p.value && p.releaseClauseFee <= p.value * 1.25) {
+        flags.push(badge("Low Clause", "b-amber"));
+      }
+      if (p.isLoan) flags.push(badge("On Loan", "b-blue"));
+      if (extraNote) flags.push(badge(extraNote, "b-amber"));
+
+      const potGap = (p.potential != null && p.rating != null) ? (p.potential - p.rating) : null;
+      inspBody.innerHTML = `
+        <div>
+          <div class="insp-hero-name">${esc(p.name)}</div>
+          <div class="insp-hero-sub">
+            <span class="role-txt ${roleClass(p.roleGroup)}">${esc(p.role)}</span>
+            ${(p.altRoles || []).length ? ` · Alt: ${esc(p.altRoles.join(", "))}` : ""}
+            · ${esc(p.age)}yo${p.foot ? ` · ${esc(p.foot)} ft` : ""}${p.weakFoot ? ` (WF ${esc(p.weakFoot)})` : ""}
+          </div>
+          ${flags.length ? `<div class="mkt-badges" style="margin-top:8px">${flags.join("")}</div>` : ""}
+        </div>
+
+        <div class="insp-metrics">
+          <div class="insp-metric"><div class="insp-metric-k">OVR / POT</div><div class="insp-metric-v"><span class="ovr-num ${ovrClass(p.rating, xiAvg)}">${esc(p.rating != null ? p.rating : "—")}</span> / ${esc(p.potential != null ? p.potential : "—")}${potGap != null && potGap >= 5 ? ` <span class="t-good" style="font-size:12px">+${potGap}</span>` : ""}</div></div>
+          <div class="insp-metric"><div class="insp-metric-k">Energy / Morale</div><div class="insp-metric-v"><span class="${p.energy != null && p.energy < 82 ? "energy-low" : ""}">${p.energy != null ? p.energy + "%" : "—"}</span> / ${esc(p.morale)}</div></div>
+        </div>
+
+        <div>
+          <div class="insp-section-title">Contract &amp; Status</div>
+          <div class="insp-kv">
+            <dl class="kv-list">
+              <div class="kv-row"><dt>Wage / yr${p.isLoan ? " (club share)" : ""}</dt><dd>${fmtMoney(wageShown)}</dd></div>
+              <div class="kv-row"><dt>Market value</dt><dd>${fmtMoney(p.value)}</dd></div>
+              <div class="kv-row"><dt>Contract</dt><dd>${esc(p.isLoan && p.loanEnd ? p.loanEnd + " (loan)" : (p.contractEnd || "—"))}</dd></div>
+              ${p.releaseClauseFee ? `<div class="kv-row"><dt>Release clause</dt><dd>${fmtMoney(p.releaseClauseFee)}</dd></div>` : ""}
+              ${p.rolePromise ? `<div class="kv-row"><dt>Role promise</dt><dd>${esc(p.rolePromise)}</dd></div>` : ""}
+              ${p.settled != null ? `<div class="kv-row"><dt>Adaptation</dt><dd>${esc(p.settled)}%</dd></div>` : ""}
+              ${p.individualGoal ? `<div class="kv-row"><dt>Individual focus</dt><dd>${esc(p.individualGoal.group || "Active")}</dd></div>` : ""}
+            </dl>
+          </div>
+        </div>
+
+        <div>
+          <div class="insp-section-title">Season Output</div>
+          <div class="insp-kv">
+            <dl class="kv-list">
+              <div class="kv-row"><dt>Appearances / Mins</dt><dd>${esc(cs.apps || 0)} apps · ${esc(cs.mins || 0)}m</dd></div>
+              <div class="kv-row"><dt>Goals / Assists</dt><dd>${esc(cs.goals || 0)} G · ${esc(cs.assists || 0)} A</dd></div>
+              <div class="kv-row"><dt>Recent avg rating</dt><dd>${cs.recentAvg != null ? esc(cs.recentAvg) : "—"}</dd></div>
+              <div class="kv-row"><dt>Discipline</dt><dd>${esc(cs.yc || 0)} YC · ${esc(cs.rc || 0)} RC</dd></div>
+            </dl>
+          </div>
+        </div>
+      `;
+    }
+
+    function inspectMarketCandidate(c) {
+      if (!c) return;
+      selectedEntity = { kind: "market", data: c };
+      openInspectorDrawer();
+      inspTitle.textContent = c.scouted ? "Scouted Target" : "Open-Market Lead";
+
+      const isPinned = Boolean(observedMap[c.id]);
+      const potTxt = fmtPot(c.potential);
+      const srcTxt = c.scoutSource ? (SOURCE_KNOW_LABEL[c.scoutSource] || c.scoutSource) : (meta.spoilersIncluded ? "Spoiler" : "Scouted");
+      const mktBadges = (c.markets || []).map((m) => {
+        const def = MARKET_PILL[m] || [m, "b-slate"];
+        const label = m === "loan" && !c.isLoanListed && c.isLoanOpportunity ? "Loan Lead" : def[0];
+        return badge(label, def[1]);
+      }).join("");
+
+      const talk = c.agentTalk;
+      inspBody.innerHTML = `
+        <div>
+          <div class="insp-hero-name">${esc(c.name)}</div>
+          <div class="insp-hero-sub">
+            <span class="role-txt ${roleClass(c.roleGroup)}">${esc(c.role)}</span>
+            ${(c.altRoles || []).length ? ` (${esc(c.altRoles.join(", "))})` : ""}
+            · ${c.age != null ? esc(c.age) + "yo" : "?"}${c.foot ? ` · ${esc(c.foot)} ft` : ""}
+          </div>
+          <div class="insp-hero-sub">${esc(c.club || "Free Agent")}${c.league ? ` · ${esc(c.league)}` : ""}${c.country ? ` (${esc(c.country)})` : ""}</div>
+          <div class="mkt-badges" style="margin-top:8px">
+            ${c.fitsNeed ? badge(`Fits ${(c.matchedNeeds || []).join("/")}`, "b-green") : ""}
+            ${mktBadges}
+          </div>
+        </div>
+
+        <button type="button" class="btn ${isPinned ? "" : "btn-primary"}" data-el="insp-toggle-pin" style="width:100%">
+          ${isPinned ? "Pinned in To-Scout Queue (Remove)" : "Pin to Scout Observation Queue"}
+        </button>
+
+        ${c.rating != null ? `
+          <div class="insp-metrics">
+            <div class="insp-metric"><div class="insp-metric-k">OVR / POT (${esc(srcTxt)})</div><div class="insp-metric-v"><span class="ovr-num ${ovrClass(c.rating, xiAvg)}">${esc(c.rating)}</span>${potTxt ? ` / ${esc(potTxt)}` : ""}</div></div>
+            <div class="insp-metric"><div class="insp-metric-k">Value / Est. Wage</div><div class="insp-metric-v" style="font-size:13.5px">${c.isFreeAgent ? "Free" : fmtMoney(c.value)}<span class="cell-sub">${fmtMoney(c.wageYearly)}/yr</span></div></div>
+          </div>
+        ` : `
+          <div class="insp-notice">
+            <strong>Fog-of-War Masked</strong> — OVR, potential, value, and wage stay hidden until scouted. Ranked strictly on public stats below.
+          </div>
+        `}
+
+        <div>
+          <div class="insp-section-title">Public Market Profile</div>
+          <div class="insp-kv">
+            <dl class="kv-list">
+              <div class="kv-row"><dt>Next step</dt><dd class="${c.scouted ? "t-good" : "t-info"}">${esc(c.actionHint || "—")}</dd></div>
+              <div class="kv-row"><dt>Reputation</dt><dd>${c.reputation != null ? esc(c.reputation) : "—"}${c.clubReputation != null ? ` (club ${esc(c.clubReputation)})` : ""}</dd></div>
+              <div class="kv-row"><dt>Season stats</dt><dd>${c.avgRating != null ? `Avg ${esc(c.avgRating)} · ` : ""}${esc(c.mins || 0)}m (${esc(c.apps || 0)} apps)</dd></div>
+              <div class="kv-row"><dt>Output / Caps</dt><dd>${esc(c.goals || 0)}G ${esc(c.assists || 0)}A${c.caps ? ` · ${esc(c.caps)} caps` : ""}</dd></div>
+              <div class="kv-row"><dt>Contract</dt><dd>${c.isFreeAgent ? (c.freeSince ? "Free since " + esc(c.freeSince) : "Free agent") : esc(c.contractEnd || "—")}</dd></div>
+              ${c.releaseClauseFee ? `<div class="kv-row"><dt>Release clause</dt><dd>${fmtMoney(c.releaseClauseFee)}</dd></div>` : ""}
+              ${(c.watchLists || []).length ? `<div class="kv-row"><dt>Watchlists</dt><dd>${esc(c.watchLists.join(", "))}</dd></div>` : ""}
+            </dl>
+          </div>
+        </div>
+
+        ${talk ? `
+          <div>
+            <div class="insp-section-title">Agent Talk (${esc(talk.day || "")})</div>
+            <div class="insp-kv">
+              <dl class="kv-list">
+                <div class="kv-row"><dt>Matter</dt><dd>${esc(talk.matter || "—")}${talk.locked ? " (locked)" : ""}</dd></div>
+                ${talk.quotes ? `<div class="kv-row"><dt>Quotes</dt><dd style="font-family:var(--mono);font-size:11px">${esc(JSON.stringify(talk.quotes))}</dd></div>` : ""}
+              </dl>
+            </div>
+          </div>
+        ` : ""}
+      `;
+
+      inspBody.querySelector('[data-el="insp-toggle-pin"]').addEventListener("click", () => {
+        if (observedMap[c.id]) delete observedMap[c.id];
+        else observedMap[c.id] = true;
+        saveObserved();
+        updateQueueBadges();
+        drawScanner();
+        inspectMarketCandidate(c);
       });
     }
-    navLinks.forEach((link) => {
-      link.addEventListener("click", () => setActiveNav(link.getAttribute("href")));
+
+    function inspectGeneric(title, name, sub, rows) {
+      selectedEntity = { kind: "generic", data: name };
+      openInspectorDrawer();
+      inspTitle.textContent = title;
+      inspBody.innerHTML = `
+        <div>
+          <div class="insp-hero-name">${esc(name)}</div>
+          ${sub ? `<div class="insp-hero-sub">${esc(sub)}</div>` : ""}
+        </div>
+        <div class="insp-kv">
+          <dl class="kv-list">
+            ${rows.map(([k, v]) => `<div class="kv-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}
+          </dl>
+        </div>
+      `;
+    }
+
+    $('[data-el="insp-close"]').addEventListener("click", () => {
+      closeInspectorDrawer();
+      renderInspectorDefault();
+      $$("tbody tr.selected, .p-token.selected").forEach((el) => el.classList.remove("selected"));
     });
-    if (window.location.hash && navLinks.some((a) => a.getAttribute("href") === window.location.hash)) {
-      setActiveNav(window.location.hash);
-    }
-    if (typeof IntersectionObserver !== "undefined") {
-      const sections = Array.from($$("section[id]"));
-      const observer = new IntersectionObserver(
-        (entries) => {
-          const visible = entries.filter((e) => e.isIntersecting);
-          if (visible.length) setActiveNav("#" + visible[0].target.id);
-        },
-        { rootMargin: "-20% 0px -65% 0px", threshold: 0 }
-      );
-      sections.forEach((sec) => observer.observe(sec));
-    }
 
-    // 1. Scoreboard Header (Dir 3)
-    const rankNum = userRow ? `#${userRow.rank}` : "PRE";
-    const rankSub = userRow
-      ? `${userRow.PTS} PTS / ${userRow.GD >= 0 ? "+" + userRow.GD : userRow.GD} GD`
-      : "PRE-SEASON";
-    $('[data-el="sb-rank"]').innerHTML = `
-      <span class="sb-rank-num">${esc(rankNum)}</span>
-      <span class="sb-rank-sub">${esc(rankSub)}</span>
+    // ================= RAIL HEADER, VITALS & BADGES =================
+    const userRow = standings.userRow || null;
+    const totalRounds = club.leagueTotalRounds || club.totalRounds || "?";
+    $('[data-el="rail-club-sub"]').textContent = `${club.leagueName || "League"}${userRow ? ` · #${userRow.rank}` : ""} · ${club.calendarDate || ""}`;
+
+    const wagePct = finances.wageToRevenuePct;
+    const cf = finances.cashFlow || null;
+    $('[data-el="rail-vitals"]').innerHTML = `
+      <div class="rail-stat-row"><span class="rail-stat-k">Cash</span><span class="rail-stat-v ${finances.cash < 0 ? "danger" : ""}">${fmtMoney(finances.cash)}</span></div>
+      <div class="rail-stat-row"><span class="rail-stat-k">XI Avg OVR</span><span class="rail-stat-v good">${esc(xiAvg)}</span></div>
+      ${cf && cf.runwayWeeks != null ? `<div class="rail-stat-row"><span class="rail-stat-k">Runway</span><span class="rail-stat-v ${cf.runwayWeeks < 26 ? "warn" : ""}">${esc(cf.runwayWeeks)}w</span></div>` : ""}
     `;
 
-    const targetTxt = club.boardTarget || (club.boardExpectedRank ? `Expected #${club.boardExpectedRank}` : null);
-    const metaSpans = [
-      `<span><strong>${esc(club.leagueName || club.leagueId || "League")}</strong></span>`,
-      club.calendarDate ? `<span>${esc(club.calendarDate)}</span>` : null,
-      club.currentRound ? `<span>Round <strong>${esc(club.currentRound)} / ${esc(totalRounds || "?")}</strong></span>` : null,
-      manager.name ? `<span>Manager <strong>${esc(manager.name)}</strong></span>` : null,
-      targetTxt ? `<span class="sb-target">Target <strong>${esc(targetTxt)}</strong></span>` : null,
-      meta.spoilersIncluded ? badge("Spoilers enabled", "b-amber", "Includes unscouted free agents and hidden youth potential") : null,
-    ].filter(Boolean);
-    $('[data-el="hero-sub"]').innerHTML = metaSpans.join("");
+    function setRailBadge(key, count, tone) {
+      const el = $(`[data-rail-badge="${key}"]`);
+      if (!el) return;
+      if (!count) {
+        el.style.display = "none";
+        return;
+      }
+      el.style.display = "";
+      el.textContent = String(count);
+      el.className = `rail-count${tone ? " " + tone : ""}`;
+    }
 
-    $('[data-el="sb-xi"]').innerHTML = `
-      <span class="sb-xi-num">${esc(xiAvg)}</span>
-      <span class="sb-xi-label">XI AVG ${esc(tactics.formation || "LINEUP")}</span>
-    `;
+    const actions = DIGEST.actionItems || [];
+    const tacFlags = tactics.tacticalFlags || [];
+    const devFlags = (growth.flags || []).concat(loans.flags || []);
+    const clubFlags = (finances.economyFlags || []).concat(climate.flags || []);
+    const openNeedLeads = (scanner.summary && scanner.summary.needFitOpenCount) || 0;
+    const squadAttention = (DIGEST.renewalPriorities || []).length + (market.sellCandidates || []).length;
 
-    // 2. Broadsheet Ruled Ledger Strip (5 non-duplicated metrics)
-    const tacCount = (tactics.tacticalFlags || []).length;
-    const devCount = (growth.flags || []).length;
-    const econCount = (finances.economyFlags || []).length;
-    const allFlagsCount = tacCount + devCount + econCount;
-    const expiringCount = (DIGEST.renewalPriorities || []).length;
-    const squadCount = (DIGEST.squadSummary || {}).count || 0;
-    const squadAvgAge = (DIGEST.squadSummary || {}).avgAge || "?";
+    function refreshPulseBadge() {
+      const unresolved = actions.filter((a) => !savedChecks[a.id]).length;
+      setRailBadge("pulse", unresolved, unresolved > 0 ? "warn" : "");
+    }
+    refreshPulseBadge();
+    setRailBadge("tactics", tacFlags.length, tacFlags.length > 0 ? "danger" : "");
+    setRailBadge("squad", squadAttention, squadAttention > 0 ? "warn" : "");
+    setRailBadge("dev", devFlags.length, devFlags.length > 0 ? "warn" : "");
+    setRailBadge("market", openNeedLeads || (market.marketNeeds || []).length, openNeedLeads > 0 ? "info" : "warn");
+    setRailBadge("club", clubFlags.length, clubFlags.length > 0 ? "danger" : "");
 
-    const ledgerCells = [
+    $('[data-el="rail-queue-btn"]').addEventListener("click", () => {
+      setActiveView("market");
+      activeScope = "queue";
+      $$('[data-el="scanner-scope"] [data-scope]').forEach((b) => b.classList.toggle("active", b.dataset.scope === "queue"));
+      drawScanner();
+      renderInspectorDefault();
+      openInspectorDrawer();
+    });
+
+    // ================= VIEW 1: PULSE =================
+    $('[data-el="pulse-sub"]').textContent = `${club.name || "Club"} · Round ${club.currentRound != null ? club.currentRound : "?"}/${totalRounds} · Target: ${club.boardTarget || (club.boardExpectedRank ? "#" + club.boardExpectedRank : "—")}`;
+    $('[data-el="pulse-badges"]').innerHTML = [
+      meta.spoilersIncluded ? badge("Spoilers ON", "b-amber") : badge("Fog-of-War Safe", "b-green"),
+      (manager.skills && manager.skills.freePoints > 0) ? badge(`${manager.skills.freePoints} Skill Pt`, "b-amber") : "",
+      (manager.crew && manager.crew.freeCrewPoints > 0) ? badge(`${manager.crew.freeCrewPoints} Crew Seat`, "b-amber") : "",
+    ].join(" ");
+
+    const kpis = [
       {
-        label: "Cash balance",
+        label: "League Standing",
+        val: userRow ? `#${userRow.rank}` : "Pre-season",
+        sub: userRow ? `${userRow.PTS} pts · ${userRow.W}W-${userRow.D}D-${userRow.L}L · GD ${userRow.GD >= 0 ? "+" : ""}${userRow.GD}` : `Target: ${club.boardTarget || "—"}`,
+        cls: userRow && club.boardExpectedRank && userRow.rank <= club.boardExpectedRank ? "good" : "",
+      },
+      {
+        label: "Cash & Weekly Burn",
         val: fmtMoney(finances.cash),
-        sub: finances.transferBudget != null
-          ? `Transfer budget ${fmtMoney(finances.transferBudget)}`
-          : `Bank loan ${fmtMoney(finances.bankLoan || 0)}`,
-        cls: finances.lowCashBuffer ? "alert" : "",
+        sub: cf ? `${cf.weeklyNet >= 0 ? "+" : ""}${fmtMoney(cf.weeklyNet)}/wk${cf.runwayWeeks != null ? ` · ${cf.runwayWeeks}w runway` : ""}` : `Wages ${fmtMoney(finances.wageBillYearly)}/yr`,
+        cls: (cf && cf.runwayWeeks != null && cf.runwayWeeks < 26) ? "warn" : (finances.cash < 0 ? "danger" : ""),
       },
       {
-        label: "Annual wages",
-        val: fmtMoney(finances.wageBillYearly),
-        sub: finances.wageToRevenuePct != null
-          ? `${finances.wageToRevenuePct}% of est. revenue`
-          : `${squadCount} first-team players`,
-        cls: finances.highWageRatio ? "warn" : "",
+        label: "Wage Ratio",
+        val: wagePct != null ? `${wagePct}%` : "n/a",
+        sub: `${fmtMoney(finances.wageBillYearly)}/yr vs est. rev`,
+        cls: wagePct > 60 ? "danger" : wagePct > 55 ? "warn" : "good",
       },
       {
-        label: "Squad profile",
-        val: `${squadCount} players`,
-        sub: userRow
-          ? `${userRow.W}W-${userRow.D}D-${userRow.L}L, avg age ${squadAvgAge}`
-          : `Average age ${squadAvgAge}`,
-        cls: "",
-      },
-      {
-        label: "Expiring contracts",
-        val: String(expiringCount),
-        sub: `${(DIGEST.squadSummary || {}).unhappyCount || 0} unhappy, ${(DIGEST.squadSummary || {}).injuredCount || 0} injured`,
-        cls: expiringCount >= 3 ? "warn" : "",
-      },
-      {
-        label: "Active alerts",
-        val: String(allFlagsCount),
-        sub: `${tacCount} tactics, ${devCount} growth, ${econCount} economy`,
-        cls: allFlagsCount >= 6 ? "alert" : (allFlagsCount > 0 ? "warn" : ""),
+        label: "Market Radar",
+        val: `${(scanner.counts && scanner.counts.scouted) || scouting.knownCount || 0} scouted`,
+        sub: `${(scanner.counts && scanner.counts.needsScoutingCount) || 0} open leads · Needs: ${(scanner.neededSlots || []).join(", ") || "None"}`,
+        cls: openNeedLeads > 0 ? "" : "good",
       },
     ];
-    $('[data-el="kpi-grid"]').innerHTML = ledgerCells.map((k) => `
-      <div class="ledger-cell ${k.cls}">
-        <span class="ledger-k">${esc(k.label)}</span>
-        <span class="ledger-v">${esc(k.val)}</span>
-        <span class="ledger-s" title="${esc(k.sub)}">${esc(k.sub)}</span>
+    $('[data-el="kpi-strip"]').innerHTML = kpis.map((k) => `
+      <div class="kpi-card ${k.cls}">
+        <span class="kpi-label">${esc(k.label)}</span>
+        <span class="kpi-val">${esc(k.val)}</span>
+        <span class="kpi-sub">${esc(k.sub)}</span>
       </div>
     `).join("");
 
-    // 3. Tactical Pitch Plate & Side Notes (Opening Spread Left)
-    (function renderTactics() {
-      $('[data-el="pitch-title"]').textContent = `Starting XI — ${tactics.formation || "Lineup"}`;
-      $('[data-el="pitch-meta"]').textContent = `XI Average ${xiAvg}`;
-      const lineup = tactics.lineup || [];
-      const pitch = $('[data-el="pitch"]');
-      const defaultCoords = {
-        GK: [50, 88],
-        LB: [14, 70], LWB: [13, 62], CB: [50, 70], RB: [86, 70], RWB: [87, 62],
-        DM: [50, 57], LM: [15, 45], CM: [50, 52], RM: [85, 45],
-        AM: [50, 35], AMC: [50, 35], CAM: [50, 35], LW: [16, 29], RW: [84, 29], ST: [50, 12],
-      };
-      const slotCounts = {};
-      lineup.forEach((p) => { const s = p.slot || "CM"; slotCounts[s] = (slotCounts[s] || 0) + 1; });
-      const slotSeen = {};
-
-      lineup.forEach((p) => {
-        const s = p.slot || "CM";
-        const idx = slotSeen[s] || 0;
-        slotSeen[s] = idx + 1;
-        const total = slotCounts[s] || 1;
-        let x, y;
-        if (typeof p.slotX === "number" && typeof p.slotY === "number") {
-          x = p.slotX <= 1 ? p.slotX * 100 : p.slotX;
-          y = p.slotY <= 1 ? p.slotY * 100 : p.slotY;
-          x = Math.max(10, Math.min(90, x));
-          y = Math.max(11, Math.min(87, y));
-        } else {
-          const base = defaultCoords[s] || [50, 50];
-          y = base[1];
-          if (total === 1) {
-            x = base[0];
-          } else {
-            const span = total === 2 ? 28 : 48;
-            x = 50 - span / 2 + (span / (total - 1)) * idx;
-          }
-        }
-        const classes = ["p-token"];
-        if (p.isUnavailable) classes.push("out");
-        else if (!p.isNaturalFit) classes.push("oop");
-        else if ((p.rating || 0) >= xiAvg + 5) classes.push("elite");
-        if (p.isFatigued && !p.isUnavailable) classes.push("tired");
-        const el = document.createElement("div");
-        el.className = classes.join(" ");
-        el.style.left = x + "%";
-        el.style.top = y + "%";
-
-        const subSpans = [`<span>${esc(p.slot || p.naturalRole || "?")}</span>`];
-        if (p.isUnavailable) {
-          subSpans.push(`<span title="Unavailable for next match">${p.injuredWeeks > 0 ? "INJ" : "SUSP"}</span>`);
-        } else {
-          if (p.energy != null && p.energy < 85) subSpans.push(`<span>${esc(p.energy)}%</span>`);
-          if (!p.isNaturalFit) subSpans.push(`<span title="Out of natural position (${esc(p.naturalRole || "?")})">OOP</span>`);
-        }
-
-        const tooltipParts = [p.playerName];
-        if (p.naturalRole) tooltipParts.push(`Natural ${p.naturalRole}`);
-        if (p.slotInstruction) tooltipParts.push(p.slotInstruction);
-        if (p.injuredWeeks > 0) tooltipParts.push(`Injured ${p.injuredWeeks}w`);
-        if (p.suspendedMatches > 0) tooltipParts.push(`Suspended ${p.suspendedMatches}m`);
-        if (p.energy != null) tooltipParts.push(`Energy ${p.energy}%`);
-
-        el.title = tooltipParts.join(" — ");
-        el.innerHTML = `
-          <div class="p-dot">${esc(p.rating != null ? p.rating : "?")}</div>
-          <div class="p-name">${esc(p.playerName)}</div>
-          <div class="p-sub">${subSpans.join("")}</div>
-        `;
-        pitch.appendChild(el);
+    // Action Dispatch
+    let actionFilter = "all";
+    let expandActions = false;
+    const dispatchCard = $('[data-el="dispatch-card"]');
+    function renderDispatch() {
+      const doneCount = actions.filter((a) => savedChecks[a.id]).length;
+      const pct = actions.length ? Math.round((doneCount / actions.length) * 100) : 100;
+      const filtered = actions.filter((a) => {
+        if (actionFilter === "open") return !savedChecks[a.id];
+        if (actionFilter === "done") return Boolean(savedChecks[a.id]);
+        return true;
       });
+      const visible = expandActions ? filtered : filtered.slice(0, 10);
 
-      const sysBits = [tactics.mentality, tactics.tempo ? `${tactics.tempo} tempo` : null, tactics.pressing ? `${tactics.pressing} press` : null].filter(Boolean);
-      const capParts = [];
-      if (sysBits.length) capParts.push(`<span>System: <strong>${esc(sysBits.join(", "))}</strong></span>`);
-      if (tactics.captain) capParts.push(`<span>Captain: <strong>${esc(tactics.captain)}</strong></span>`);
-      const bench = tactics.bench || [];
-      if (bench.length) capParts.push(`<span>Bench: <strong>${esc(bench.join(", "))}</strong></span>`);
-      $('[data-el="pitch-caption"]').innerHTML = capParts.join("");
-
-      const tacFlags = tactics.tacticalFlags || [];
-      const extraInstructions = [
-        ["Build-up / Attack", [tactics.buildUp, tactics.attackPlan].filter(Boolean).join(" / ")],
-        ["Line / Aggression", [tactics.line, tactics.aggression].filter(Boolean).join(" / ")],
-      ].filter((pair) => pair[1]);
-
-      const notesHost = $('[data-el="tactics-side"]');
-      if (!tacFlags.length && !extraInstructions.length) {
-        notesHost.style.display = "none";
-      } else {
-        notesHost.innerHTML = `
-          ${extraInstructions.length ? `<div style="margin-bottom:12px;font-size:12.5px;color:var(--muted)">${extraInstructions.map(([k, v]) => `<span style="margin-right:16px">${esc(k)}: <strong style="color:var(--ink)">${esc(v)}</strong></span>`).join("")}</div>` : ""}
-          <div class="tactics-notes-head">
-            <span>Tactical Flags</span>
-            ${tacFlags.length ? badge(String(tacFlags.length), "b-amber") : '<span class="card-meta">None</span>'}
+      dispatchCard.innerHTML = `
+        <div class="surface-head">
+          <h2>Action Dispatch</h2>
+          <div class="filter-group">
+            <button type="button" class="btn ${actionFilter === "all" ? "active" : ""}" style="height:24px;padding:0 8px" data-af="all">All (${actions.length})</button>
+            <button type="button" class="btn ${actionFilter === "open" ? "active" : ""}" style="height:24px;padding:0 8px" data-af="open">Open (${actions.length - doneCount})</button>
+            <button type="button" class="btn" style="height:24px;padding:0 8px" data-el="reset-checks">Reset</button>
           </div>
-          ${tacFlags.length ? `<ul class="flag-list">${tacFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:4px 0">All starters are natural fits with healthy energy.</p>'}
-        `;
-      }
-    })();
-
-    // 4. Action Dispatch Checklist (Opening Spread Right, capped at 8)
-    const actionItems = DIGEST.actionItems || [];
-    const storageKey = `wlf_checks_${club.id || "club"}_${club.seasonYear || "s"}`;
-    let savedChecks = {};
-    let showAllActions = false;
-    const CHECKLIST_LIMIT = 8;
-    try { savedChecks = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch (_) {}
-
-    function renderChecklist() {
-      const body = $('[data-el="checklist-body"]');
-      if (!actionItems.length) {
-        body.innerHTML = '<p class="empty-state">No urgent alerts flagged right now.</p>';
-        $('[data-el="check-progress-lbl"]').textContent = "0 of 0 resolved";
-        $('[data-el="check-progress-fill"]').style.width = "100%";
-        return;
-      }
-      let doneCount = 0;
-      actionItems.forEach((item) => { if (savedChecks[item.id]) doneCount++; });
-      const visible = showAllActions ? actionItems : actionItems.slice(0, CHECKLIST_LIMIT);
-      const hiddenCount = actionItems.length - visible.length;
-
-      const itemsHtml = visible.map((item) => {
-        const checked = !!savedChecks[item.id];
-        const catCls = TAG_CAT_MAP[item.tag] || "";
-        return `
-          <label class="check-item ${checked ? "done" : ""}" data-id="${esc(item.id)}">
-            <input type="checkbox" ${checked ? "checked" : ""} />
-            <div class="check-content">
-              <div class="check-title">
-                <span class="check-cat ${catCls}">${esc(item.tag)}</span>
-                <span class="check-title-text">${esc(item.title)}</span>
+        </div>
+        <div class="dispatch-progress">
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="surface-meta">${doneCount}/${actions.length} resolved</span>
+        </div>
+        <div class="action-list">
+          ${visible.length ? visible.map((item) => {
+            const isDone = Boolean(savedChecks[item.id]);
+            const catCls = CAT_CLASS_MAP[item.tag] || "cat-market";
+            const targetView = TAG_TO_VIEW[item.tag] || "pulse";
+            return `
+              <div class="action-row ${isDone ? "done" : ""}">
+                <input type="checkbox" class="action-check" data-aid="${esc(item.id)}" ${isDone ? "checked" : ""} aria-label="Mark resolved: ${esc(item.title)}" />
+                <div class="action-main" data-jump-view="${esc(targetView)}" data-jump-id="${esc(item.id)}">
+                  <div class="action-head">
+                    <span class="action-tag ${catCls}">${esc(item.tag)}</span>
+                    <span class="action-title">${esc(item.title)}</span>
+                  </div>
+                  <div class="action-desc">${esc(item.desc)}</div>
+                </div>
+                <button type="button" class="btn action-jump" data-jump-view="${esc(targetView)}" data-jump-id="${esc(item.id)}">Open</button>
               </div>
-              <div class="check-desc">${esc(item.desc)}</div>
-            </div>
-          </label>
-        `;
-      }).join("");
+            `;
+          }).join("") : '<p class="empty-state">No urgent action items — club looks in great shape.</p>'}
+        </div>
+        ${filtered.length > 10 ? `<button type="button" class="btn-link" data-el="toggle-actions">${expandActions ? "Show fewer actions" : `Show all ${filtered.length} actions`}</button>` : ""}
+      `;
 
-      const toggleHtml = actionItems.length > CHECKLIST_LIMIT
-        ? `<button type="button" class="btn-link" data-el="toggle-actions">${
-            showAllActions ? "Show fewer actions" : `Show ${hiddenCount} more action${hiddenCount === 1 ? "" : "s"}`
-          }</button>`
-        : "";
-
-      body.innerHTML = itemsHtml + toggleHtml;
-      const pct = Math.round((doneCount / actionItems.length) * 100);
-      $('[data-el="check-progress-fill"]').style.width = pct + "%";
-      $('[data-el="check-progress-lbl"]').textContent = `${doneCount} of ${actionItems.length} resolved`;
-
-      body.querySelectorAll(".check-item input").forEach((cb) => {
-        cb.addEventListener("change", (e) => {
-          const id = e.target.closest(".check-item").dataset.id;
-          savedChecks[id] = e.target.checked;
-          try { localStorage.setItem(storageKey, JSON.stringify(savedChecks)); } catch (_) {}
-          renderChecklist();
+      dispatchCard.querySelectorAll("[data-af]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          actionFilter = btn.dataset.af;
+          renderDispatch();
         });
       });
-
-      const toggleBtn = body.querySelector('[data-el="toggle-actions"]');
+      const resetBtn = dispatchCard.querySelector('[data-el="reset-checks"]');
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          savedChecks = {};
+          saveChecks();
+          refreshPulseBadge();
+          renderDispatch();
+        });
+      }
+      dispatchCard.querySelectorAll(".action-check").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          if (cb.checked) savedChecks[cb.dataset.aid] = true;
+          else delete savedChecks[cb.dataset.aid];
+          saveChecks();
+          refreshPulseBadge();
+          renderDispatch();
+        });
+      });
+      dispatchCard.querySelectorAll("[data-jump-view]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const v = el.dataset.jumpView;
+          const aid = el.dataset.jumpId || "";
+          setActiveView(v);
+          if (v === "market" && aid === "mkt:scout-observations") {
+            activeScope = "open";
+            onlyNeeds = true;
+            $$('[data-el="scanner-scope"] [data-scope]').forEach((b) => b.classList.toggle("active", b.dataset.scope === "open"));
+            const nb = $('[data-el="scanner-needs-btn"]');
+            if (nb) nb.classList.add("active");
+            drawScanner();
+          } else if (v === "squad" && aid.startsWith("contract:")) {
+            switchSquadTab("renewals");
+          }
+        });
+      });
+      const toggleBtn = dispatchCard.querySelector('[data-el="toggle-actions"]');
       if (toggleBtn) {
         toggleBtn.addEventListener("click", () => {
-          showAllActions = !showAllActions;
-          renderChecklist();
+          expandActions = !expandActions;
+          renderDispatch();
         });
       }
     }
-    renderChecklist();
-    $('[data-el="reset-checks"]').addEventListener("click", () => {
-      savedChecks = {};
-      try { localStorage.removeItem(storageKey); } catch (_) {}
-      renderChecklist();
-    });
+    renderDispatch();
 
-    // 5. Standings, Recent Results & Upcoming Fixtures
-    (function renderSeason() {
-      const topRows = (standings.tableTop || []).slice();
-      if (userRow && !topRows.some((r) => r.teamId === userRow.teamId)) topRows.push(userRow);
-      const tableHtml = topRows.length ? `
-        <div class="ledger-box"><table>
-          <thead><tr><th>#</th><th>Club</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>PTS</th></tr></thead>
-          <tbody>
-            ${topRows.map((r) => `
-              <tr class="${r.teamId === club.id ? "row-user" : ""}">
-                <td>${r.rank}</td>
-                <td><strong>${esc(r.team)}</strong></td>
-                <td>${r.P}</td><td>${r.W}</td><td>${r.D}</td><td>${r.L}</td>
-                <td>${r.GD >= 0 ? "+" + r.GD : r.GD}</td>
-                <td><strong>${r.PTS}</strong></td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table></div>
-      ` : '<p class="empty-state">No league matches played yet this season.</p>';
+    // Pulse Right: Next Match Dossier + Compact Table & Recent Form
+    const nmp = DIGEST.nextMatchPreview || null;
+    const recent = DIGEST.recentResults || [];
+    const baseTop = (standings.tableTop || []).slice(0, 7);
+    const hasUserInTop = userRow && baseTop.some((r) => r.teamId === club.id || r.team === club.name);
+    const displayStandings = hasUserInTop || !userRow ? baseTop : baseTop.slice(0, 6).concat([userRow]);
+    const nmpRef = nmp && nmp.referee && typeof nmp.referee === "object" ? nmp.referee : null;
+    const nmpComp = nmp ? (nmp.cupStage ? `${nmp.competitionType} (${nmp.cupStage})` : (nmp.competitionType || "League")) : "";
 
-      const recent = DIGEST.recentResults || [];
-      const upcoming = DIGEST.upcomingFixtures || [];
-      const friendlies = (DIGEST.preseason && DIGEST.preseason.friendlyOffers) || [];
-      const resHtml = recent.length ? `
-        <div class="ledger-box"><table>
-          <thead><tr><th>Date</th><th>H/A</th><th>Opponent</th><th>Score</th><th>xG</th><th>MoM</th></tr></thead>
-          <tbody>
-            ${recent.slice(0, 8).map((r) => {
-              const cls = r.result === "W" ? "t-good" : (r.result === "D" ? "t-amber" : "t-red");
-              const compTagMap = { cup: "(Cup)", continental: "(Cont.)", playoff: "(Playoff)" };
-              const cupLabel = compTagMap[r.competitionType]
-                ? ` <span class="t-muted" style="font-size:11px">${compTagMap[r.competitionType]}</span>`
-                : "";
-              const tipParts = [];
-              if (r.shapes && (r.shapes.us || r.shapes.opp)) tipParts.push(`Shapes ${r.shapes.us || "?"} vs ${r.shapes.opp || "?"}`);
-              if (r.stats) tipParts.push(`Poss ${r.stats.possession ?? "?"}% · Shots ${r.stats.shots ?? "?"} (${r.stats.shotsOnTarget ?? "?"}) vs ${r.stats.oppShots ?? "?"} (${r.stats.oppShotsOnTarget ?? "?"})`);
-              if (r.firstHalf) tipParts.push(`HT ${r.firstHalf.score} (xG ${r.firstHalf.xG})`);
-              if (r.userRatings && r.userRatings.best && r.userRatings.worst) {
-                tipParts.push(`Best ${r.userRatings.best.name} ${r.userRatings.best.rating} · Worst ${r.userRatings.worst.name} ${r.userRatings.worst.rating}`);
-              }
-              const rowTip = tipParts.length ? ` title="${esc(tipParts.join(" · "))}"` : "";
-              return `<tr${rowTip}>
-                <td>${esc(r.date)}</td>
-                <td>${r.home ? "H" : "A"}</td>
-                <td><strong>${esc(r.opponent)}</strong>${cupLabel}</td>
-                <td class="${cls}"><strong>${esc(r.result)} ${esc(r.score)}</strong></td>
-                <td>${esc(r.xG || "—")}</td>
-                <td>${esc(r.manOfMatch || "—")}</td>
-              </tr>`;
-            }).join("")}
-          </tbody>
-        </table></div>
-      ` : '<p class="empty-state">No recent results recorded.</p>';
+    $('[data-el="pulse-right"]').innerHTML = `
+      <div class="surface">
+        <div class="surface-head">
+          <h3>Next Match Dossier</h3>
+          <span class="surface-meta">${nmp ? esc(nmp.date || "") : "No fixture scheduled"}</span>
+        </div>
+        ${nmp ? `
+          <dl class="kv-list">
+            <div class="kv-row"><dt>Opponent</dt><dd>${esc(nmp.opponent)} (${nmp.home ? "Home" : "Away"}${nmp.isDerby ? " · Derby" : ""})</dd></div>
+            <div class="kv-row"><dt>Competition</dt><dd>${esc(nmpComp)}${nmp.daysToFollowing != null ? ` · next in ${esc(nmp.daysToFollowing)}d` : ""}</dd></div>
+            ${nmp.weather ? `<div class="kv-row"><dt>Weather</dt><dd>${esc(nmp.weather)}${nmp.temp != null ? ` (${esc(nmp.temp)}°C)` : ""}</dd></div>` : ""}
+            ${nmp.pitchWear != null ? `<div class="kv-row"><dt>Pitch wear</dt><dd class="${nmp.pitchWear >= 0.55 ? "t-amber" : ""}">${Math.round(nmp.pitchWear * 100)}%</dd></div>` : ""}
+            ${nmpRef && nmpRef.strictness != null ? `<div class="kv-row"><dt>Referee</dt><dd class="${nmpRef.strictness >= 0.75 ? "t-red" : ""}">${esc(nmpRef.name || "Assigned")} (${Math.round(nmpRef.strictness * 100)}% strict)</dd></div>` : ""}
+            ${nmp.ticketsSold ? `<div class="kv-row"><dt>Tickets sold</dt><dd>${Number(nmp.ticketsSold).toLocaleString("en-US")}${nmp.behindClosedDoors ? " (Closed doors)" : ""}</dd></div>` : ""}
+          </dl>
+        ` : '<p class="empty-state">Pre-season or end of schedule.</p>'}
+      </div>
 
-      const compPrefixMap = { cup: "Cup vs ", continental: "Cont. vs ", playoff: "Playoff vs " };
-      const upItems = upcoming.map((u) => `
-        <li>
-          <span class="fixture-date">${esc(u.date)}</span>
-          <span class="fixture-ha">${u.home ? "Home" : "Away"}</span>
-          <span>${compPrefixMap[u.competitionType] || "vs "}<strong>${esc(u.opponent)}</strong></span>
-        </li>
-      `);
-      const frItems = friendlies.slice(0, 5).map((f) => {
-        const info = f.opponentAvgOVR != null
-          ? `avg OVR ${f.opponentAvgOVR}`
-          : (f.opponentRep != null ? `rep ${Math.round(f.opponentRep)}` : "friendly");
-        return `
-          <li>
-            <span class="fixture-date">${esc(f.date)}</span>
-            <span class="fixture-ha">${f.home ? "Home" : "Away"}</span>
-            <span>Friendly vs <strong>${esc(f.opponent)}</strong> <span class="t-muted">(${esc(info)})</span></span>
-          </li>
-        `;
-      });
+      <div class="surface">
+        <div class="surface-head">
+          <h3>Form &amp; Standings</h3>
+          <div class="form-strip">${recent.slice(0, 5).map((r) => `<span class="form-pill ${esc(r.result)}" title="${esc(r.date + " vs " + r.opponent + " (" + r.score + ")")}">${esc(r.result)}</span>`).join("")}</div>
+        </div>
+        ${displayStandings.length ? `
+          <div class="table-scroll"><table>
+            <thead><tr><th>#</th><th>Club</th><th>P</th><th>GD</th><th>PTS</th></tr></thead>
+            <tbody>
+              ${displayStandings.map((r) => {
+                const isUser = Boolean(r.isUser || (club.id && r.teamId === club.id) || (club.name && r.team === club.name));
+                return `
+                <tr class="${isUser ? "row-user" : ""}">
+                  <td>${esc(r.rank)}</td>
+                  <td><strong>${esc(r.team)}</strong></td>
+                  <td>${esc(r.P)}</td>
+                  <td>${r.GD >= 0 ? "+" + r.GD : r.GD}</td>
+                  <td><strong>${esc(r.PTS)}</strong></td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>
+        ` : '<p class="empty-state">No league matches played yet.</p>'}
+      </div>
+    `;
 
-      const preview = DIGEST.nextMatchPreview;
-      let dossierHtml = "";
-      if (preview) {
-        const bits = [];
-        if (preview.isDerby) bits.push(badge("Derby", "b-amber"));
-        if (preview.behindClosedDoors) bits.push(badge("Closed doors", "b-red"));
-        if (preview.weather) {
-          bits.push(`<span>Weather: <strong>${esc(preview.weather)}${preview.temp != null ? ` ${esc(preview.temp)}°C` : ""}</strong></span>`);
-        }
-        if (preview.pitchWear != null) {
-          bits.push(`<span>Pitch wear: <strong>${Math.round(preview.pitchWear * 100)}%</strong></span>`);
-        }
-        if (preview.referee && preview.referee.name) {
-          const strictTxt = preview.referee.strictness != null ? ` (${Math.round(preview.referee.strictness * 100)}% strict)` : "";
-          bits.push(`<span>Ref: <strong>${esc(preview.referee.name)}</strong>${esc(strictTxt)}</span>`);
-        }
-        if (preview.daysToFollowing != null && preview.daysToFollowing <= 3) {
-          bits.push(badge(`${preview.daysToFollowing}d turnaround`, "b-amber"));
-        }
-        if (bits.length) {
-          dossierHtml = `<div class="match-dossier">${bits.join("")}</div>`;
-        }
+    // ================= VIEW 2: TACTICS =================
+    const styleFit = tactics.styleFit || {};
+    const fam = tactics.familiarity || {};
+    const fitPct = styleFit.fit != null ? Math.round(Number(styleFit.fit) <= 1 ? Number(styleFit.fit) * 100 : Number(styleFit.fit)) : null;
+    const planBFitPct = styleFit.planBFit != null ? Math.round(Number(styleFit.planBFit) <= 1 ? Number(styleFit.planBFit) * 100 : Number(styleFit.planBFit)) : null;
+    const activeFormFam = tactics.formation && fam[`F:${tactics.formation}`] != null ? fam[`F:${tactics.formation}`] : null;
+
+    $('[data-el="tactics-title"]').textContent = `Tactics · ${tactics.formation || "XI"}`;
+    $('[data-el="tactics-sub"]').textContent = `${tactics.mentality || "Balanced"} · Tempo: ${tactics.tempo || "—"} · Pressing: ${tactics.pressing || "—"} · Style: ${styleFit.style || "—"}${fitPct != null ? ` (${fitPct}%)` : ""}`;
+
+    const pitchEl = $('[data-el="pitch"]');
+    const lineup = tactics.lineup || [];
+    const fallbackPos = {
+      GK: [50, 90], LB: [16, 72], LWB: [14, 62], CB: [38, 76], RB: [84, 72], RWB: [86, 62],
+      DM: [50, 58], CM: [40, 48], LM: [16, 44], RM: [84, 44], AM: [50, 34], AMC: [50, 34], CAM: [50, 34],
+      LW: [18, 24], RW: [82, 24], ST: [50, 14],
+    };
+    const slotSeen = {};
+    lineup.forEach((slotObj) => {
+      let x = slotObj.slotX != null ? (Number(slotObj.slotX) <= 1 ? Number(slotObj.slotX) * 100 : Number(slotObj.slotX)) : null;
+      let y = slotObj.slotY != null ? (Number(slotObj.slotY) <= 1 ? Number(slotObj.slotY) * 100 : Number(slotObj.slotY)) : null;
+      if (x == null || y == null) {
+        const key = slotObj.slot || "CM";
+        slotSeen[key] = (slotSeen[key] || 0) + 1;
+        const base = fallbackPos[key] || [50, 50];
+        x = base[0];
+        y = base[1];
+        if (key === "CB" && slotSeen[key] === 2) x = 62;
+        if (key === "CM" && slotSeen[key] === 2) x = 60;
+        if (key === "ST" && slotSeen[key] === 2) x = 62;
       }
-
-      const hasFixtures = upItems.length || frItems.length;
-
-      $('[data-el="season-grid"]').innerHTML = `
-        <div>
-          <div class="col-head sub">
-            <h3>League Table</h3>
-            <span class="card-meta">${esc(club.leagueName || "")}</span>
-          </div>
-          ${tableHtml}
-        </div>
-        <div>
-          <div class="col-head sub"><h3>Recent Results</h3></div>
-          ${resHtml}
-          ${hasFixtures ? `
-            <div class="sub-band">Upcoming Fixtures</div>
-            ${dossierHtml}
-            <ul class="fixture-list">${upItems.join("")}${frItems.join("")}</ul>
-          ` : ""}
-        </div>
+      const pName = slotObj.playerName || slotObj.name || "Empty";
+      const pId = slotObj.playerId || slotObj.id;
+      const isNatural = slotObj.isNaturalFit !== undefined ? Boolean(slotObj.isNaturalFit) : true;
+      const isUnavail = Boolean(slotObj.isUnavailable || (slotObj.injuredWeeks > 0) || (slotObj.suspendedMatches > 0));
+      const isFatigued = Boolean(slotObj.isFatigued || (slotObj.energy != null && slotObj.energy < 82));
+      const isBad = !isNatural || isUnavail;
+      const isWarn = !isBad && isFatigued;
+      const cls = isBad ? "bad" : (isWarn ? "warn" : "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `p-token ${cls}`;
+      btn.style.left = `${x}%`;
+      btn.style.top = `${y}%`;
+      btn.title = `${pName} (${slotObj.naturalRole || "?"} at ${slotObj.slot || "?"}) · OVR ${slotObj.rating != null ? slotObj.rating : "?"} · Energy ${slotObj.energy != null ? slotObj.energy + "%" : "?"}`;
+      btn.innerHTML = `
+        <div class="p-dot">${esc(slotObj.rating != null ? slotObj.rating : "?")}</div>
+        <span class="p-name">${esc(pName)}</span>
+        <span class="p-role">${esc(slotObj.slot || "")}${!isNatural ? " OOP" : ""}${isUnavail ? " OUT" : ""}</span>
       `;
-    })();
-
-    // 6. Sortable & Filterable Squad Ledger (URL-synced, capped at 12)
-    const expiringSet = new Set((DIGEST.expiringContracts || []).map((p) => p.id || p.name));
-    const urlState = readUrlState();
-    const validFilters = new Set(["all", "expiring", "highpot", "sell", "youth"]);
-    const validSorts = new Set(["name", "role", "age", "rating", "potential", "energy", "morale", "wageYearly", "value", "contractEnd"]);
-    let currentFilter = validFilters.has(urlState.filter) ? urlState.filter : "all";
-    let currentSearch = urlState.q || "";
-    let sortKey = validSorts.has(urlState.sort) ? urlState.sort : "rating";
-    let sortDir = urlState.dir;
-    let showAllSquad = false;
-    const SQUAD_LIMIT = 12;
-
-    const searchInput = $('[data-el="squad-search"]');
-    searchInput.value = currentSearch;
-    $$('[data-el="squad-filters"] .btn').forEach((b) => {
-      b.classList.toggle("active", b.dataset.filter === currentFilter);
+      btn.addEventListener("click", () => {
+        $$(".p-token.selected").forEach((t) => t.classList.remove("selected"));
+        btn.classList.add("selected");
+        const sq = squadById[pId] || squadById[pName];
+        if (sq) inspectSquadPlayer(sq, !isNatural ? `OOP at ${slotObj.slot}` : (isUnavail ? "Unavailable" : ""));
+      });
+      pitchEl.appendChild(btn);
     });
 
-    function updateSortHeaders() {
+    $('[data-el="pitch-caption"]').innerHTML = `
+      <span>Captain: <strong>${esc(tactics.captain || "—")}</strong>${styleFit.planBStyle ? ` · Plan B: ${esc(styleFit.planBStyle)}${planBFitPct != null ? ` (${planBFitPct}%)` : ""}` : ""}</span>
+      <span>Formation familiarity: <strong>${activeFormFam != null ? esc(activeFormFam) + "%" : "—"}</strong></span>
+    `;
+
+    const setPieces = tactics.setPieceAudit || {};
+    const spDefs = [["corners", "Corners"], ["freeKicks", "Free Kicks"], ["penalties", "Penalties"]];
+    const spRows = spDefs
+      .filter(([k]) => setPieces[k])
+      .map(([k, lbl]) => {
+        const s = setPieces[k];
+        const ass = s.assigned;
+        const best = s.bestXI;
+        const assTxt = ass ? `${esc(ass.name)} (${esc(ass.score)})` : '<span class="t-amber">Unassigned</span>';
+        const bestTxt = best && (!ass || ass.name !== best.name) ? ` <span class="t-good">→ ${esc(best.name)} (${esc(best.score)})</span>` : "";
+        return `<div class="kv-row"><dt>${esc(lbl)}</dt><dd>${assTxt}${bestTxt}</dd></div>`;
+      }).join("");
+
+    $('[data-el="tactics-side"]').innerHTML = `
+      <div class="surface">
+        <div class="surface-head">
+          <h3>Tactical Flags</h3>
+          ${tacFlags.length ? badge(String(tacFlags.length), "b-red") : badge("Clean", "b-green")}
+        </div>
+        <div class="surface-body">
+          ${tacFlags.length ? `<ul class="flag-list">${tacFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:0">No tactical, fatigue, or discipline issues flagged.</p>'}
+        </div>
+      </div>
+      ${spRows ? `
+        <div class="surface">
+          <div class="surface-head"><h3>Set-Piece Takers</h3></div>
+          <dl class="kv-list">${spRows}</dl>
+        </div>
+      ` : ""}
+    `;
+
+    const upcoming = DIGEST.upcomingFixtures || [];
+    const schedHost = $('[data-el="tactics-schedule"]');
+    schedHost.innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Recent Results</h3><span class="surface-meta">Click match for post-mortem</span></div>
+        ${recent.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Date</th><th>Opponent</th><th>Score</th><th>xG</th><th>Res</th><th></th></tr></thead>
+          <tbody>
+            ${recent.slice(0, 8).map((r, idx) => `<tr class="clickable" data-res-idx="${idx}">
+              <td style="font-family:var(--mono);font-size:11.5px;white-space:nowrap">${esc(r.date)}</td>
+              <td><strong>${esc(r.opponent)}</strong> <span class="t-dim">${r.home ? "H" : "A"}</span></td>
+              <td style="font-family:var(--mono);white-space:nowrap">${esc(r.score)}</td>
+              <td style="font-family:var(--mono);font-size:11.5px;white-space:nowrap">${esc(r.xG || "—")}</td>
+              <td><span class="form-pill ${esc(r.result)}">${esc(r.result)}</span></td>
+              <td class="row-cue">&#8250;</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : '<p class="empty-state">No recent results.</p>'}
+      </div>
+      <div class="surface">
+        <div class="surface-head"><h3>Upcoming Fixtures</h3><span class="surface-meta">${upcoming.length} scheduled</span></div>
+        ${upcoming.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Date</th><th>Opponent</th><th>Venue</th><th>Comp</th></tr></thead>
+          <tbody>
+            ${upcoming.slice(0, 8).map((f) => `<tr>
+              <td style="font-family:var(--mono);font-size:11.5px;white-space:nowrap">${esc(f.date)}</td>
+              <td><strong>${esc(f.opponent)}</strong></td>
+              <td>${f.home ? "Home" : "Away"}</td>
+              <td><span class="t-muted">${esc(f.cupStage ? `${f.competitionType} (${f.cupStage})` : (f.competitionType || "League"))}</span></td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : '<p class="empty-state">No upcoming fixtures.</p>'}
+      </div>
+    `;
+    schedHost.querySelectorAll("[data-res-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const r = recent[Number(tr.dataset.resIdx)];
+        if (!r) return;
+        const st = r.stats || {};
+        const rows = [
+          ["Score / xG", `${r.score} (xG ${r.xG || "—"})`],
+          ["Venue / Comp", `${r.home ? "Home" : "Away"} · ${r.cupStage ? r.competitionType + " (" + r.cupStage + ")" : (r.competitionType || "League")}`],
+          ["Man of Match", r.manOfMatch || "—"],
+        ];
+        if (st.possession != null) rows.push(["Possession", `${st.possession}%`]);
+        if (st.shots != null) rows.push(["Shots (On target)", `${st.shots} (${st.shotsOnTarget || 0}) vs ${st.oppShots || 0} (${st.oppShotsOnTarget || 0})`]);
+        if (r.shapes) rows.push(["Shapes", `${r.shapes.us || "?"} vs ${r.shapes.opp || "?"}`]);
+        if (r.userRatings && r.userRatings.best) rows.push(["Top rated", `${r.userRatings.best.name} (${r.userRatings.best.rating})`]);
+        if (r.userRatings && r.userRatings.worst) rows.push(["Lowest rated", `${r.userRatings.worst.name} (${r.userRatings.worst.rating})`]);
+        if ((r.goalMinutes || []).length) rows.push(["Goals", r.goalMinutes.join(", ")]);
+        inspectGeneric("Match Post-Mortem", `${r.opponent} (${r.score})`, `${r.date} · Result: ${r.result}`, rows);
+      });
+    });
+
+    // ================= VIEW 3: SQUAD =================
+    const renewals = DIGEST.renewalPriorities || [];
+    const sells = market.sellCandidates || [];
+    const squadRosterPane = $('[data-el="squad-roster-pane"]');
+    const squadRenewalsPane = $('[data-el="squad-renewals-pane"]');
+    const squadSellsPane = $('[data-el="squad-sells-pane"]');
+
+    function switchSquadTab(tabKey) {
+      squadTab = tabKey;
+      $$('[data-el="squad-subtabs"] .seg-tab').forEach((b) => b.classList.toggle("active", b.dataset.squadTab === tabKey));
+      squadRosterPane.style.display = tabKey === "roster" ? "" : "none";
+      squadRenewalsPane.style.display = tabKey === "renewals" ? "" : "none";
+      squadSellsPane.style.display = tabKey === "sells" ? "" : "none";
+    }
+
+    $$('[data-el="squad-subtabs"] .seg-tab').forEach((btn) => {
+      btn.addEventListener("click", () => switchSquadTab(btn.dataset.squadTab));
+    });
+
+    const squadSearchInput = $('[data-el="squad-search"]');
+    squadSearchInput.value = currentSearch;
+    $$('[data-el="squad-filters"] .btn').forEach((b) => b.classList.toggle("active", b.dataset.filter === currentFilter));
+
+    function updateSquadSortHeaders() {
       $$("#sec-squad th.sortable").forEach((th) => {
         const isSorted = th.dataset.sort === sortKey;
         th.classList.toggle("sorted", isSorted);
@@ -760,8 +1234,7 @@
     }
 
     function renderSquad() {
-      const searchLower = currentSearch.trim().toLowerCase();
-      const allSquad = DIGEST.squad || [];
+      const q = currentSearch.trim().toLowerCase();
       const rows = allSquad.filter((p) => {
         const isExp = expiringSet.has(p.id || p.name);
         const gap = (p.potential || 0) - (p.rating || 0);
@@ -769,9 +1242,9 @@
         if (currentFilter === "highpot" && gap < 5) return false;
         if (currentFilter === "sell" && !p.isUnhappyOrListed) return false;
         if (currentFilter === "youth" && (p.age == null || p.age > 21)) return false;
-        if (searchLower) {
+        if (q) {
           const hay = `${p.name} ${p.role} ${(p.altRoles || []).join(" ")}`.toLowerCase();
-          if (!hay.includes(searchLower)) return false;
+          if (!hay.includes(q)) return false;
         }
         return true;
       });
@@ -779,62 +1252,52 @@
       rows.sort((a, b) => {
         const va = a[sortKey];
         const vb = b[sortKey];
-        if (typeof va === "number" || typeof vb === "number") {
-          return ((Number(va) || 0) - (Number(vb) || 0)) * sortDir;
-        }
+        if (typeof va === "number" || typeof vb === "number") return ((Number(va) || 0) - (Number(vb) || 0)) * sortDir;
         return String(va || "").localeCompare(String(vb || "")) * sortDir;
       });
 
-      updateSortHeaders();
-      $('[data-el="squad-count-note"]').textContent = `${rows.length} of ${allSquad.length} players`;
+      updateSquadSortHeaders();
+      $('[data-el="squad-count-note"]').textContent = `${rows.length} of ${allSquad.length} first-team players · click any row to inspect`;
 
-      const shouldCap = !showAllSquad && currentFilter === "all" && !searchLower && rows.length > SQUAD_LIMIT;
-      const visibleRows = shouldCap ? rows.slice(0, SQUAD_LIMIT) : rows;
+      const SQUAD_LIMIT = 15;
+      const shouldCap = !showAllSquad && currentFilter === "all" && !q && rows.length > SQUAD_LIMIT;
+      const visible = shouldCap ? rows.slice(0, SQUAD_LIMIT) : rows;
 
       const tbody = $('[data-el="squad-tbody"]');
-      tbody.innerHTML = visibleRows.map((p) => {
-        const statusParts = [];
-        if (expiringSet.has(p.id || p.name)) statusParts.push(badge("Expiring", "b-amber"));
-        if (p.unsettled || p.transferRequest) statusParts.push(badge("Unhappy", "b-red"));
-        if (p.isTransferListed) statusParts.push(badge("Listed", "b-red"));
-        if (p.injuredWeeks > 0) statusParts.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
-        if (p.suspendedMatches > 0) statusParts.push(badge(`Susp ${p.suspendedMatches}m`, "b-red"));
-        if (!p.isLoan && p.releaseClauseFee && p.value && p.releaseClauseFee <= p.value * 1.25) {
-          statusParts.push(badge("Clause", "b-amber", `Release clause ${fmtMoney(p.releaseClauseFee)}`));
-        }
-        if (p.isLoan) statusParts.push(`<span class="t-muted" style="font-size:12px">Loan</span>`);
-        if (p.settled != null && p.settled < 80) {
-          statusParts.push(`<span class="t-muted" style="font-size:12px">Adapting ${esc(p.settled)}%</span>`);
-        }
-        if (p.individualGoal) {
-          statusParts.push(`<span class="t-muted" style="font-size:12px">Focus: ${esc(p.individualGoal.group || "active")}</span>`);
-        }
-        const energyTxt = p.energy != null ? `${p.energy}%` : "—";
-        const energyCls = p.energy != null && p.energy < 82 ? "energy-low" : "";
+      tbody.innerHTML = visible.map((p) => {
+        const tags = [];
+        if (expiringSet.has(p.id || p.name)) tags.push(badge("Expiring", "b-amber"));
+        if (p.unsettled || p.transferRequest) tags.push(badge("Unhappy", "b-red"));
+        if (p.isTransferListed) tags.push(badge("Listed", "b-red"));
+        if (p.injuredWeeks > 0) tags.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
+        if (p.suspendedMatches > 0) tags.push(badge(`Susp ${p.suspendedMatches}m`, "b-red"));
+        if (!p.isLoan && p.releaseClauseFee && p.value && p.releaseClauseFee <= p.value * 1.25) tags.push(badge("Clause", "b-amber"));
         const wageShown = p.isLoan && p.clubWageYearly != null ? p.clubWageYearly : p.wageYearly;
         const contractShown = p.isLoan && p.loanEnd ? `${p.loanEnd} (loan)` : (p.contractEnd || "—");
-        return `
-          <tr>
-            <td><strong>${esc(p.name)}</strong>${p.foot ? ` <span class="t-dim" style="font-size:11.5px">${esc(p.foot)}</span>` : ""}</td>
-            <td><span class="role-txt ${roleClass(p.roleGroup)}">${esc(p.role)}</span></td>
-            <td>${esc(p.age)}</td>
-            <td><span class="ovr-num ${ovrClass(p.rating, xiAvg)}">${esc(p.rating != null ? p.rating : "—")}</span></td>
-            <td>${esc(p.potential != null ? p.potential : "—")}</td>
-            <td class="${energyCls}">${esc(energyTxt)}</td>
-            <td>${esc(p.morale)}</td>
-            <td>${fmtMoney(wageShown)}</td>
-            <td>${fmtMoney(p.value)}</td>
-            <td>${esc(contractShown)}</td>
-            <td>${statusParts.join(" ") || '<span class="t-dim">—</span>'}</td>
-          </tr>
-        `;
-      }).join("") || '<tr><td colspan="11" class="empty-state" style="text-align:center">No players match the current filter.</td></tr>';
+        const isSel = selectedEntity && selectedEntity.kind === "squad" && selectedEntity.data.id === p.id;
+        return `<tr class="clickable ${isSel ? "selected" : ""}" data-sq-id="${esc(p.id || p.name)}">
+          <td><strong>${esc(p.name)}</strong> ${tags.join(" ")}</td>
+          <td><span class="role-txt ${roleClass(p.roleGroup)}">${esc(p.role)}</span></td>
+          <td>${esc(p.age)}</td>
+          <td><span class="ovr-num ${ovrClass(p.rating, xiAvg)}">${esc(p.rating != null ? p.rating : "—")}</span> <span class="t-dim">/ ${esc(p.potential != null ? p.potential : "—")}</span></td>
+          <td class="${p.energy != null && p.energy < 82 ? "energy-low" : ""}">${p.energy != null ? p.energy + "%" : "—"}</td>
+          <td>${esc(contractShown)}<span class="cell-sub">${fmtMoney(wageShown)}/yr</span></td>
+          <td class="row-cue">&#8250;</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="7" class="empty-state" style="text-align:center">No players match the current filter.</td></tr>';
+
+      tbody.querySelectorAll("[data-sq-id]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          $$("tbody tr.selected").forEach((r) => r.classList.remove("selected"));
+          tr.classList.add("selected");
+          const pl = squadById[tr.dataset.sqId];
+          if (pl) inspectSquadPlayer(pl);
+        });
+      });
 
       const moreHost = $('[data-el="squad-more"]');
-      if (currentFilter === "all" && !searchLower && rows.length > SQUAD_LIMIT) {
-        moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-squad">${
-          showAllSquad ? "Show fewer players" : `Show all ${rows.length} players`
-        }</button>`;
+      if (shouldCap || (showAllSquad && rows.length > SQUAD_LIMIT)) {
+        moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-squad">${showAllSquad ? "Show fewer players" : `Show all ${rows.length} players`}</button>`;
         moreHost.querySelector('[data-el="toggle-squad"]').addEventListener("click", () => {
           showAllSquad = !showAllSquad;
           renderSquad();
@@ -850,13 +1313,13 @@
         $$('[data-el="squad-filters"] .btn').forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         currentFilter = btn.dataset.filter;
-        writeUrlState({ filter: currentFilter, q: currentSearch, sort: sortKey, dir: sortDir });
+        syncUrl();
         renderSquad();
       });
     });
-    searchInput.addEventListener("input", (e) => {
-      currentSearch = e.target.value;
-      writeUrlState({ filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
+    squadSearchInput.addEventListener("input", () => {
+      currentSearch = squadSearchInput.value;
+      syncUrl();
       renderSquad();
     });
     $$("#sec-squad th.sortable").forEach((th) => {
@@ -864,742 +1327,589 @@
         const key = th.dataset.sort;
         if (sortKey === key) sortDir *= -1;
         else { sortKey = key; sortDir = (key === "name" || key === "role" || key === "contractEnd") ? 1 : -1; }
-        writeUrlState({ filter: currentFilter, q: currentSearch.trim(), sort: sortKey, dir: sortDir });
+        syncUrl();
         renderSquad();
       });
     });
 
-    function bindExpandableTable(hostEl, rows, limit, renderRow, emptyText) {
-      let expanded = false;
-      function draw() {
-        if (!rows.length) {
-          hostEl.innerHTML = `<p class="empty-state">${esc(emptyText)}</p>`;
-          return;
+    // Priority Contract Renewals sub-pane
+    squadRenewalsPane.innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Priority Contract Renewals</h3><span class="surface-meta">${renewals.length} expiring within 12 months</span></div>
+        ${renewals.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR / POT</th><th>Wage / yr</th><th>Ends</th><th></th></tr></thead>
+          <tbody>
+            ${renewals.map((r) => `<tr class="clickable" data-sq-name="${esc(r.name)}">
+              <td><strong>${esc(r.name)}</strong></td>
+              <td><span class="role-txt ${roleClass(r.roleGroup)}">${esc(r.role)}</span></td>
+              <td>${esc(r.age)}</td>
+              <td><span class="ovr-num ${ovrClass(r.rating, xiAvg)}">${esc(r.rating)}</span> / ${esc(r.potential)}</td>
+              <td>${fmtMoney(r.wageYearly)}</td>
+              <td>${esc(r.contractEnd || "—")}</td>
+              <td class="row-cue">&#8250;</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : '<p class="empty-state">No contracts expiring within 12 months.</p>'}
+      </div>
+    `;
+    squadRenewalsPane.querySelectorAll("[data-sq-name]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const pl = squadById[tr.dataset.sqName];
+        if (pl) inspectSquadPlayer(pl, "Expiring");
+      });
+    });
+
+    // Sell / Offload Candidates sub-pane
+    squadSellsPane.innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Sell / Offload Candidates</h3><span class="surface-meta">${sells.length} flagged</span></div>
+        ${sells.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>Wage / yr</th><th>Reason</th><th></th></tr></thead>
+          <tbody>
+            ${sells.map((s) => `<tr class="clickable" data-sq-name="${esc(s.name)}">
+              <td><strong>${esc(s.name)}</strong></td>
+              <td><span class="role-txt ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
+              <td>${esc(s.age)}</td>
+              <td><span class="ovr-num">${esc(s.rating)}</span></td>
+              <td>${fmtMoney(s.wageYearly)}</td>
+              <td>${badge(s.reason, "b-red")}</td>
+              <td class="row-cue">&#8250;</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : '<p class="empty-state">No surplus or unhappy players flagged.</p>'}
+      </div>
+    `;
+    squadSellsPane.querySelectorAll("[data-sq-name]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const pl = squadById[tr.dataset.sqName];
+        if (pl) inspectSquadPlayer(pl, "Sell candidate");
+      });
+    });
+
+    // ================= VIEW 4: DEV & LOANS =================
+    const tAudit = growth.trainingAudit || {};
+    const mentoringList = Array.isArray(growth.mentoring) ? growth.mentoring : [];
+    const loanedOut = loans.loanedOut || [];
+    const loanedIn = loans.loanedIn || [];
+    const youthPool = []
+      .concat((youth.intakeBoys || []).map((y) => ({ ...y, pool: "Intake" })))
+      .concat((youth.academyBoys || []).map((y) => ({ ...y, pool: "Academy" })))
+      .concat((youth.topReserveProspects || []).slice(0, 10).map((y) => ({ ...y, pool: "Reserve" })));
+
+    $('[data-el="dev-sub"]').textContent = `${growth.activeFocusCount || 0}/5 focus slots active · ${loanedOut.length} loaned out · ${loanedIn.length} loaned in`;
+    $('[data-el="dev-kpi"]').innerHTML = [
+      { label: "Individual Focus", val: `${growth.activeFocusCount || 0} / 5`, sub: (growth.activeFocusCount || 0) < 5 ? "Open slots available" : "All slots allocated", cls: (growth.activeFocusCount || 0) < 5 ? "warn" : "good" },
+      { label: "Training Load Risk", val: tAudit.risk != null ? `${tAudit.risk}x` : "n/a", sub: tAudit.template ? `Template: ${tAudit.template}` : "Standard load", cls: tAudit.risk >= 1.15 ? "danger" : "" },
+      { label: "Youth Mentoring", val: `${mentoringList.length} pair(s)`, sub: mentoringList.length ? `${mentoringList[0].playerName} ← ${mentoringList[0].mentorName}` : "No active mentoring", cls: mentoringList.length === 0 ? "warn" : "good" },
+      { label: "Loan Army", val: `${loanedOut.length} out / ${loanedIn.length} in`, sub: (loans.flags || []).length ? `${loans.flags.length} loan alert(s)` : "All loanees on track", cls: (loans.flags || []).length ? "warn" : "good" },
+    ].map((k) => `<div class="kpi-card ${k.cls}"><span class="kpi-label">${esc(k.label)}</span><span class="kpi-val">${esc(k.val)}</span><span class="kpi-sub">${esc(k.sub)}</span></div>`).join("");
+
+    const devPlayers = (growth.players || []).slice(0, 12);
+    const allLoans = loanedOut.map((l) => ({ ...l, dir: "Out", clubLabel: l.toTeam || l.club })).concat(loanedIn.map((l) => ({ ...l, dir: "In", clubLabel: l.fromTeam || l.club })));
+
+    $('[data-el="dev-grid"]').innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Growth &amp; Training Flags</h3>${devFlags.length ? badge(String(devFlags.length), "b-amber") : badge("Healthy", "b-green")}</div>
+        <div class="surface-body">
+          ${devFlags.length ? `<ul class="flag-list">${devFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:0">Focus slots, mentoring, and loanees look healthy.</p>'}
+        </div>
+        ${devPlayers.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR/POT</th><th>Gap</th><th>Mins</th><th></th></tr></thead>
+          <tbody>
+            ${devPlayers.map((p) => `<tr class="clickable" data-dev-name="${esc(p.name)}">
+              <td><strong>${esc(p.name)}</strong>${p.goal ? ` <span class="t-dim" style="font-size:11px">${esc(typeof p.goal === "object" ? (p.goal.group || "focus") : p.goal)}</span>` : ""}</td>
+              <td><span class="role-txt ${roleClass(p.roleGroup)}">${esc(p.role)}</span></td>
+              <td>${esc(p.age)}</td>
+              <td>${esc(p.rating)}/${esc(p.potential)}</td>
+              <td class="${(p.potGap || 0) >= 8 ? "t-good" : ""}">+${esc(p.potGap || 0)}</td>
+              <td>${esc(p.seasonMinutes || 0)}</td>
+              <td class="row-cue">&#8250;</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : ""}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <div class="surface">
+          <div class="surface-head"><h3>Youth, Academy &amp; Reserves</h3><span class="surface-meta">${youthPool.length} prospects</span></div>
+          ${youthPool.length ? `<div class="table-scroll"><table>
+            <thead><tr><th>Prospect</th><th>Pool</th><th>Role</th><th>Age</th><th>OVR / POT</th><th></th></tr></thead>
+            <tbody>
+              ${youthPool.slice(0, 10).map((y, idx) => `<tr class="clickable" data-youth-idx="${idx}">
+                <td><strong>${esc(y.name)}</strong></td>
+                <td>${badge(y.pool, "b-slate")}</td>
+                <td><span class="role-txt ${roleClass(y.roleGroup)}">${esc(y.role)}</span></td>
+                <td>${esc(y.age != null ? y.age : "—")}</td>
+                <td>${esc(y.rating != null ? y.rating : "—")} / ${esc(fmtPot(y.potential) || "—")}</td>
+                <td class="row-cue">&#8250;</td>
+              </tr>`).join("")}
+            </tbody>
+          </table></div>` : '<p class="empty-state">No youth prospects listed.</p>'}
+        </div>
+
+        <div class="surface">
+          <div class="surface-head"><h3>Loan Army</h3><span class="surface-meta">${loanedOut.length} out · ${loanedIn.length} in</span></div>
+          ${allLoans.length ? `<div class="table-scroll"><table>
+            <thead><tr><th>Player</th><th>Dir</th><th>Club</th><th>Mins</th><th>Growth</th><th></th></tr></thead>
+            <tbody>
+              ${allLoans.map((l, idx) => {
+                const minsVal = l.mins != null ? l.mins : (l.seasonMinutes || 0);
+                const canRecall = Boolean(l.loanRecall || l.recallable);
+                return `<tr class="clickable" data-loan-idx="${idx}">
+                <td><strong>${esc(l.name)}</strong>${canRecall && l.dir === "Out" ? " " + badge("Recall", "b-amber") : ""}</td>
+                <td>${badge(l.dir, l.dir === "Out" ? "b-blue" : "b-slate")}</td>
+                <td>${esc(l.clubLabel || "—")}</td>
+                <td class="${l.dir === "Out" && minsVal < 180 ? "t-red" : ""}">${esc(minsVal)}</td>
+                <td>${l.ratingDelta != null ? (l.ratingDelta > 0 ? `+${l.ratingDelta}` : String(l.ratingDelta)) : "—"}</td>
+                <td class="row-cue">&#8250;</td>
+              </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>` : '<p class="empty-state">No active loaned-out or loaned-in players.</p>'}
+        </div>
+      </div>
+    `;
+
+    $('[data-el="dev-grid"]').querySelectorAll("[data-dev-name]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const pl = squadById[tr.dataset.devName];
+        if (pl) inspectSquadPlayer(pl);
+      });
+    });
+    $('[data-el="dev-grid"]').querySelectorAll("[data-youth-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const y = youthPool[Number(tr.dataset.youthIdx)];
+        if (y) inspectGeneric(`${y.pool} Prospect`, y.name, `${y.role} · ${y.age != null ? y.age + "yo" : "?"}`, [
+          ["Pool", y.pool],
+          ["OVR / POT", `${y.rating != null ? y.rating : "—"} / ${fmtPot(y.potential) || "—"}`],
+          ["Foot", y.foot || "—"],
+          ["Height", y.heightCm ? `${y.heightCm} cm` : "—"],
+          ["Recent minutes", String(y.recentMinutes || 0)],
+        ]);
+      });
+    });
+    $('[data-el="dev-grid"]').querySelectorAll("[data-loan-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const l = allLoans[Number(tr.dataset.loanIdx)];
+        if (l) {
+          const minsVal = l.mins != null ? l.mins : (l.seasonMinutes || 0);
+          inspectGeneric(`Loan ${l.dir}`, l.name, `${l.role} · ${l.age}yo · ${l.clubLabel || "—"}`, [
+            ["Direction", l.dir === "Out" ? "Loaned out" : "Loaned in"],
+            ["OVR / Growth", `${l.rating != null ? l.rating : "—"} (${l.ratingDelta != null ? (l.ratingDelta >= 0 ? "+" : "") + l.ratingDelta : "—"})`],
+            ["Minutes / Apps", `${minsVal}m (${l.apps || 0} apps)`],
+            ["Loan ends", l.loanEnd || "—"],
+            ["Recallable", (l.loanRecall || l.recallable) ? "Yes" : "No"],
+          ]);
         }
-        const visible = expanded ? rows : rows.slice(0, limit);
-        const hiddenCount = rows.length - visible.length;
-        const tbodyEl = hostEl.querySelector("tbody");
-        if (tbodyEl) tbodyEl.innerHTML = visible.map(renderRow).join("");
-        const toggleWrap = hostEl.querySelector('[data-el="more-slot"]');
-        if (toggleWrap) {
-          if (rows.length > limit) {
-            toggleWrap.innerHTML = `<button type="button" class="btn-link">${
-              expanded ? "Show fewer" : `Show ${hiddenCount} more`
-            }</button>`;
-            toggleWrap.querySelector("button").addEventListener("click", () => {
-              expanded = !expanded;
-              draw();
-            });
-          } else {
-            toggleWrap.innerHTML = "";
-          }
-        }
-      }
-      draw();
-    }
+      });
+    });
 
-    // 7. Growth & Youth
-    (function renderGrowth() {
-      const devFlags = growth.flags || [];
-      const topDev = (growth.players || []).filter((p) => (p.potGap || 0) >= 3);
-      const youth = DIGEST.youth || {};
-      const loans = DIGEST.loans || {};
-      const loanedOut = loans.loanedOut || [];
-      const loanedIn = loans.loanedIn || [];
-      const loanRows = []
-        .concat(loanedOut.map((l) => ({ ...l, dir: "Out", club: l.toTeam })))
-        .concat(loanedIn.map((l) => ({ ...l, dir: "In", club: l.fromTeam || "Parent" })));
-      const youthRows = []
-        .concat((youth.intakeBoys || []).map((y) => ({ ...y, src: "Intake" })))
-        .concat((youth.academyBoys || []).map((y) => ({ ...y, src: "Academy" })))
-        .concat((youth.topReserveProspects || []).map((y) => ({ ...y, src: "Reserve" })))
-        .concat((youth.topAcademyProspects || []).map((y) => ({ ...y, src: "U19" })));
+    // ================= VIEW 5: MARKET SCANNER =================
+    const depth = market.roleDepth || [];
+    const neededSlots = Array.isArray(scanner.neededSlots) ? scanner.neededSlots : [];
+    const counts = scanner.counts || {};
+    const shortlist = scouting.shortlistResolved || [];
 
-      const grid = $('[data-el="growth-grid"]');
-      grid.innerHTML = `
-        <div>
-          <div class="col-head sub">
-            <h3>Development Alerts &amp; Upside</h3>
-            <span class="card-meta">${growth.activeFocusCount || 0} active focus${(growth.activeFocusCount || 0) === 1 ? "" : "es"}</span>
-          </div>
-          <div class="ledger-box">
-            ${devFlags.length ? `<div class="flag-inline"><ul class="flag-list">${devFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
-            <div data-el="dev-table-host">
-              ${topDev.length ? `
-                <div class="table-scroll"><table>
-                  <thead><tr><th>Player</th><th>Age</th><th>OVR / POT</th><th>Gap</th><th>Mins</th><th>Focus</th></tr></thead>
-                  <tbody></tbody>
-                </table></div>
-                <div data-el="more-slot"></div>
-              ` : '<p class="empty-state">No high-gap players found.</p>'}
-            </div>
-          </div>
-        </div>
-        <div>
-          <div class="col-head sub"><h3>Youth Intake &amp; Reserves</h3></div>
-          <div class="ledger-box" data-el="youth-table-host">
-            ${youthRows.length ? `
-              <div class="table-scroll"><table>
-                <thead><tr><th>Prospect</th><th>Pool</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            ` : '<p class="empty-state">No youth or reserve prospects listed.</p>'}
-          </div>
-        </div>
-        ${loanRows.length ? `
-          <div style="grid-column: 1 / -1">
-            <div class="col-head sub">
-              <h3>Loan Army</h3>
-              <span class="card-meta">${loanedOut.length} out, ${loanedIn.length} in</span>
-            </div>
-            <div class="ledger-box" data-el="loans-table-host">
-              ${(loans.flags || []).length ? `<div class="flag-inline"><ul class="flag-list">${(loans.flags || []).map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Dir</th><th>Club</th><th>Role</th><th>Age</th><th>OVR</th><th>Mins</th><th>Ends</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            </div>
-          </div>
-        ` : ""}
-      `;
+    $('[data-el="scanner-meta"]').textContent = `${Number(counts.scannedTotal || 0).toLocaleString("en-US")} players scanned · ${counts.scouted || 0} scouted · ${counts.needsScoutingCount || 0} open leads · Assignments: ${scouting.activeAssignmentsCount || 0} active / ${scouting.completedAssignmentsCount || 0} done`;
 
-      if (topDev.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="dev-table-host"]'),
-          topDev,
-          8,
-          (p) => `<tr>
-            <td><strong>${esc(p.name)}</strong></td>
-            <td>${esc(p.age)}</td>
-            <td>${esc(p.rating)} / ${esc(p.potential)}</td>
-            <td class="${p.isHighUpside ? "t-gold" : "t-good"}"><strong>+${esc(p.potGap)}</strong></td>
-            <td>${esc(p.seasonMinutes)}</td>
-            <td>${p.goal ? esc(p.goal.group || "Active") : '<span class="t-dim">—</span>'}</td>
-          </tr>`,
-          "No high-gap players found."
-        );
-      }
+    const needsBar = $('[data-el="market-needs-bar"]');
+    needsBar.innerHTML = `<span class="needs-bar-label">Squad Depth (click role to filter):</span>` + depth.map((d) => {
+      const isThin = d.count < 2 || neededSlots.includes(d.role);
+      return `<button type="button" class="depth-chip ${isThin ? "thin" : ""}" data-depth-role="${esc(d.role)}" title="Best: ${esc(d.bestName)} (${esc(d.best)})">
+        <span class="role-txt ${roleClass(d.roleGroup)}">${esc(d.role)}</span>
+        <span>${esc(d.count)}</span>
+      </button>`;
+    }).join("") + (neededSlots.length ? `<span class="surface-meta" style="margin-left:auto">Flagged gaps: <strong>${esc(neededSlots.join(", "))}</strong></span>` : "");
 
-      if (youthRows.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="youth-table-host"]'),
-          youthRows,
-          8,
-          (y) => `<tr>
-            <td><strong>${esc(y.name)}</strong></td>
-            <td class="t-muted">${esc(y.src)}</td>
-            <td><span class="role-txt ${roleClass(y.roleGroup)}">${esc(y.role)}</span></td>
-            <td>${esc(y.age != null ? y.age : "—")}</td>
-            <td>${esc(y.rating != null ? y.rating : "—")}</td>
-            <td>${esc(y.potential != null ? y.potential : "Masked")}</td>
-          </tr>`,
-          "No youth or reserve prospects listed."
-        );
-      }
-
-      if (loanRows.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="loans-table-host"]'),
-          loanRows,
-          8,
-          (l) => {
-            const recallBadge = l.dir === "Out" && l.loanRecall && (l.mins || 0) < 180
-              ? " " + badge("Recall?", "b-amber")
-              : "";
-            const deltaTxt = l.ratingDelta ? ` (${l.ratingDelta > 0 ? "+" : ""}${l.ratingDelta})` : "";
-            return `<tr>
-              <td><strong>${esc(l.name)}</strong>${recallBadge}</td>
-              <td class="t-muted">${esc(l.dir)}</td>
-              <td>${esc(l.club || "—")}</td>
-              <td><span class="role-txt ${roleClass(l.roleGroup)}">${esc(l.role)}</span></td>
-              <td>${esc(l.age != null ? l.age : "—")}</td>
-              <td>${esc(l.rating != null ? l.rating : "—")}${esc(deltaTxt)}</td>
-              <td>${esc(l.mins || 0)}</td>
-              <td>${esc(l.loanEnd || "—")}</td>
-            </tr>`;
-          },
-          "No active loans."
-        );
-      }
-    })();
-
-    // 8. Economy & Stadium
-    (function renderEconomy() {
-      const att = finances.lastSeasonAttendance || {};
-      const econFlags = finances.economyFlags || [];
-      const climate = DIGEST.clubClimate || {};
-      const climateFlags = climate.flags || [];
-      const allEconFlags = econFlags.concat(climateFlags);
-      const sponsorName = finances.activeSponsor
-        ? (finances.activeSponsor.name || finances.activeSponsor.sponsor || JSON.stringify(finances.activeSponsor))
-        : "None";
-      const attSeasonTxt = att.season ? ` (${att.season})` : "";
-      const rows = [
-        ["Est. annual revenue", fmtMoney(finances.estAnnualRevenue)],
-        ["Bank loan", fmtMoney(finances.bankLoan || 0)],
-        ["Instalments owed", fmtMoney(finances.owedTotal || 0)],
-        ["Stadium", `${finances.stadiumName || "Stadium"} (${(finances.stadiumCapacity || 0).toLocaleString("en-US")} seats)`],
-        [`Average fill${attSeasonTxt}`, att.avgFillPct != null ? `${att.avgFillPct}%` : "n/a"],
-        ["Ticket price", finances.ticketPrice != null ? `${finances.ticketPrice} €` : "—"],
-        ["Main sponsor", sponsorName],
-      ];
-      if (finances.cashFlow) {
-        const cf = finances.cashFlow;
-        const netTxt = `${cf.weeklyNet >= 0 ? "+" : ""}${fmtMoney(cf.weeklyNet)} / wk`;
-        const runwayTxt = cf.runwayWeeks != null ? ` (~${cf.runwayWeeks}w runway)` : "";
-        rows.push(["Weekly cash flow", netTxt + runwayTxt]);
-      }
-      const projects = finances.projects || {};
-      const projParts = [];
-      if (projects.facility) {
-        projParts.push(`${projects.facility.kind} L${projects.facility.level || "?"} (ready ${projects.facility.ready || "?"})`);
-      }
-      if (projects.stadium) {
-        projParts.push(`${projects.stadium.kind} +${(projects.stadium.seats || 0).toLocaleString("en-US")} seats (ready ${projects.stadium.ready || "?"})`);
-      }
-      if (projParts.length) {
-        rows.push(["Active works", projParts.join("; ")]);
-      }
-      if (climate.supporters && climate.supporters.anger != null) {
-        rows.push(["Supporter anger", `${Math.round(climate.supporters.anger)}%${climate.supporters.form ? ` (form ${climate.supporters.form})` : ""}`]);
-      }
-
-      const sellOns = finances.sellOns || {};
-      const sellOnRows = []
-        .concat((sellOns.incoming || []).map((s) => ({
-          name: s.playerName,
-          dir: "Windfall",
-          club: s.club,
-          pct: `${s.sharePct}%`,
-          est: fmtMoney(s.estWindfall),
-        })))
-        .concat((sellOns.outgoing || []).map((s) => ({
-          name: s.playerName,
-          dir: "Cut owed",
-          club: s.holderClub,
-          pct: `${s.sharePct}%`,
-          est: fmtMoney(s.value),
-        })));
-
-      $('[data-el="economy-grid"]').innerHTML = `
-        <div>
-          <div class="col-head sub"><h3>Stadium &amp; Revenue</h3></div>
-          <dl class="kv-list">
-            ${rows.map(([k, v]) => `<div class="kv-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}
-          </dl>
-        </div>
-        <div>
-          <div class="col-head sub">
-            <h3>Economy &amp; Club Flags</h3>
-            ${allEconFlags.length ? badge(String(allEconFlags.length), "b-red") : '<span class="card-meta">None</span>'}
-          </div>
-          <div class="flag-box">
-            ${allEconFlags.length
-              ? `<ul class="flag-list">${allEconFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
-              : '<p class="empty-state">Finances, wage ratio, and stadium pricing look healthy.</p>'}
-          </div>
-        </div>
-        ${sellOnRows.length ? `
-          <div style="grid-column: 1 / -1">
-            <div class="col-head sub">
-              <h3>Active Sell-On Clauses</h3>
-              <span class="card-meta">${sellOnRows.length} clause${sellOnRows.length === 1 ? "" : "s"}</span>
-            </div>
-            <div class="ledger-box">
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Type</th><th>Counterparty</th><th>Share</th><th>Est. / Value</th></tr></thead>
-                <tbody>
-                  ${sellOnRows.slice(0, 10).map((r) => `<tr>
-                    <td><strong>${esc(r.name)}</strong></td>
-                    <td class="${r.dir === "Windfall" ? "t-good" : "t-amber"}">${esc(r.dir)}</td>
-                    <td>${esc(r.club || "—")}</td>
-                    <td>${esc(r.pct)}</td>
-                    <td>${esc(r.est)}</td>
-                  </tr>`).join("")}
-                </tbody>
-              </table></div>
-            </div>
-          </div>
-        ` : ""}
-      `;
-    })();
-
-    // 9. Market, Positional Depth, Priority Renewals, Sell Candidates & Free Agents
-    (function renderMarket() {
-      const depth = market.roleDepth || [];
-      const needs = market.marketNeeds || [];
-      const renewals = DIGEST.renewalPriorities || [];
-      const sells = market.sellCandidates || [];
-      const freeAgents = DIGEST.freeAgentHighlights || [];
-      const scouting = DIGEST.scouting || {};
-      const shortlist = scouting.shortlistResolved || [];
-
-      const grid = $('[data-el="market-grid"]');
-      grid.innerHTML = `
-        <div>
-          <div class="col-head sub"><h3>Positional Depth Audit</h3></div>
-          <div class="ledger-box">
-            ${needs.length ? `<div class="flag-inline"><ul class="flag-list">${needs.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
-            <div class="table-scroll"><table>
-              <thead><tr><th>Role</th><th>Depth</th><th>Starter</th><th>Best OVR</th><th>2nd OVR</th></tr></thead>
-              <tbody>
-                ${depth.map((d) => `<tr>
-                  <td><span class="role-txt ${roleClass(d.roleGroup)}">${esc(d.role)}</span></td>
-                  <td>${d.count < 2 ? badge(String(d.count), "b-amber", "Thin depth at this position") : esc(d.count)}</td>
-                  <td><strong>${esc(d.bestName)}</strong></td>
-                  <td><span class="ovr-num ${ovrClass(d.best, xiAvg)}">${esc(d.best != null ? d.best : "—")}</span></td>
-                  <td>${esc(d.second != null ? d.second : "—")}</td>
-                </tr>`).join("") || '<tr><td colspan="5" class="empty-state">No squad depth data.</td></tr>'}
-              </tbody>
-            </table></div>
-          </div>
-        </div>
-
-        <div>
-          <div class="col-head sub">
-            <h3>Priority Contract Renewals</h3>
-            ${renewals.length ? badge(`${renewals.length} expiring`, "b-amber") : '<span class="card-meta">None</span>'}
-          </div>
-          <div class="ledger-box" data-el="renewals-host">
-            ${renewals.length ? `
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR / POT</th><th>Wage / yr</th><th>Ends</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            ` : '<p class="empty-state">No contracts expiring within 12 months.</p>'}
-          </div>
-        </div>
-
-        <div>
-          <div class="col-head sub">
-            <h3>Sell / Offload Candidates</h3>
-            ${sells.length ? badge(`${sells.length} flagged`, "b-red") : '<span class="card-meta">None</span>'}
-          </div>
-          <div class="ledger-box" data-el="sells-host">
-            ${sells.length ? `
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>Wage / yr</th><th>Reason</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            ` : '<p class="empty-state">No surplus or unhappy players flagged.</p>'}
-          </div>
-        </div>
-
-        <div>
-          <div class="col-head sub">
-            <h3>Scouted Free Agents</h3>
-            <span class="card-meta">${freeAgents.length} scouted</span>
-          </div>
-          <div class="ledger-box" data-el="fa-host">
-            ${freeAgents.length ? `
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Role</th><th>Age</th><th>OVR</th><th>POT</th><th>Est. wage</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            ` : '<p class="empty-state">No scouted free agents available. Unscouted players remain hidden.</p>'}
-          </div>
-        </div>
-
-        ${shortlist.length ? `
-          <div style="grid-column: 1 / -1">
-            <div class="col-head sub">
-              <h3>Shortlist Tracker</h3>
-              <span class="card-meta">${shortlist.filter((s) => s.scouted).length} of ${shortlist.length} scouted</span>
-            </div>
-            <div class="ledger-box" data-el="shortlist-host">
-              <div class="table-scroll"><table>
-                <thead><tr><th>Player</th><th>Club</th><th>Role</th><th>Age</th><th>OVR</th><th>Value</th><th>Contract</th></tr></thead>
-                <tbody></tbody>
-              </table></div>
-              <div data-el="more-slot"></div>
-            </div>
-          </div>
-        ` : ""}
-      `;
-
-      if (renewals.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="renewals-host"]'),
-          renewals,
-          6,
-          (r) => `<tr>
-            <td><strong>${esc(r.name)}</strong></td>
-            <td><span class="role-txt ${roleClass(r.roleGroup)}">${esc(r.role)}</span></td>
-            <td>${esc(r.age)}</td>
-            <td>${esc(r.rating)} / ${esc(r.potential)}</td>
-            <td>${fmtMoney(r.wageYearly)}</td>
-            <td>${esc(r.contractEnd || "—")}</td>
-          </tr>`,
-          "No contracts expiring within 12 months."
-        );
-      }
-
-      if (sells.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="sells-host"]'),
-          sells,
-          6,
-          (s) => `<tr>
-            <td><strong>${esc(s.name)}</strong></td>
-            <td><span class="role-txt ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
-            <td>${esc(s.age)}</td>
-            <td>${esc(s.rating)}</td>
-            <td>${fmtMoney(s.wageYearly)}</td>
-            <td>${esc(s.reason)}</td>
-          </tr>`,
-          "No surplus or unhappy players flagged."
-        );
-      }
-
-      if (freeAgents.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="fa-host"]'),
-          freeAgents,
-          8,
-          (f) => `<tr>
-            <td><strong>${esc(f.name)}</strong></td>
-            <td><span class="role-txt ${roleClass(f.roleGroup)}">${esc(f.role)}</span></td>
-            <td>${esc(f.age)}</td>
-            <td>${esc(f.rating != null ? f.rating : "—")}</td>
-            <td>${esc(f.potential != null ? f.potential : "—")}</td>
-            <td>${fmtMoney(f.wageYearly)}</td>
-          </tr>`,
-          "No scouted free agents available."
-        );
-      }
-
-      if (shortlist.length) {
-        bindExpandableTable(
-          grid.querySelector('[data-el="shortlist-host"]'),
-          shortlist,
-          8,
-          (s) => {
-            const expBadge = s.scouted && s.isExpiring ? " " + badge("Bosman", "b-amber") : "";
-            const unscoutedTag = !s.scouted ? ' <span class="t-dim" style="font-size:11.5px">(unscouted)</span>' : "";
-            return `<tr>
-              <td><strong>${esc(s.name)}</strong>${expBadge}${unscoutedTag}</td>
+    const depthDrawer = $('[data-el="depth-drawer"]');
+    depthDrawer.innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Positional Depth Audit</h3><span class="surface-meta">XI Avg OVR ${esc(xiAvg)}</span></div>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Role</th><th>Depth</th><th>Starter</th><th>Best OVR</th><th>2nd OVR</th></tr></thead>
+          <tbody>
+            ${depth.map((d) => `<tr>
+              <td><span class="role-txt ${roleClass(d.roleGroup)}">${esc(d.role)}</span></td>
+              <td>${d.count < 2 ? badge(String(d.count), "b-amber") : esc(d.count)}</td>
+              <td><strong>${esc(d.bestName)}</strong></td>
+              <td><span class="ovr-num ${ovrClass(d.best, xiAvg)}">${esc(d.best != null ? d.best : "—")}</span></td>
+              <td>${esc(d.second != null ? d.second : "—")}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+    const shortlistDrawer = $('[data-el="shortlist-drawer"]');
+    shortlistDrawer.innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Shortlist Tracker</h3><span class="surface-meta">${shortlist.filter((s) => s.scouted).length} of ${shortlist.length} scouted</span></div>
+        ${shortlist.length ? `<div class="table-scroll"><table>
+          <thead><tr><th>Player</th><th>Club</th><th>Role</th><th>Age</th><th>OVR</th><th>Value</th><th>Contract</th></tr></thead>
+          <tbody>
+            ${shortlist.map((s) => `<tr class="clickable" data-sl-id="${esc(s.id)}">
+              <td><strong>${esc(s.name)}</strong>${s.scouted && s.isExpiring ? " " + badge("Bosman", "b-amber") : ""}${!s.scouted ? " " + badge("Unscouted", "b-blue") : ""}</td>
               <td>${esc(s.club || "—")}</td>
               <td><span class="role-txt ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
               <td>${esc(s.age != null ? s.age : "—")}</td>
               <td>${esc(s.rating != null ? s.rating : "—")}</td>
               <td>${s.value != null ? fmtMoney(s.value) : "—"}</td>
               <td>${esc(s.contractEnd || "—")}</td>
-            </tr>`;
-          },
-          "No shortlisted targets."
-        );
-      }
-    })();
-
-    // 10. All-Market Player Scanner (Scouting Lists + Open Markets for Scout Observation)
-    (function renderMarketScanner() {
-      const scanner = DIGEST.marketScanner || {};
-      const allCands = Array.isArray(scanner.candidates) ? scanner.candidates : [];
-      const counts = scanner.counts || {};
-      const neededSlots = Array.isArray(scanner.neededSlots) ? scanner.neededSlots : [];
-      const metaEl = $('[data-el="scanner-meta"]');
-      const channelsHost = $('[data-el="scanner-channels"]');
-      const scopeHost = $('[data-el="scanner-scope"]');
-      const queueBtn = $('[data-el="scanner-queue-btn"]');
-      const copyQueueBtn = $('[data-el="scanner-copy-queue"]');
-      const needsBtn = $('[data-el="scanner-needs-btn"]');
-      const posSelect = $('[data-el="scanner-pos"]');
-      const searchInput = $('[data-el="scanner-search"]');
-      const tbody = $('[data-el="scanner-tbody"]');
-      const moreHost = $('[data-el="scanner-more"]');
-
-      const CHANNEL_DEFS = [
-        { key: "all", label: "All Markets" },
-        { key: "scouted", label: "Scouted Pool" },
-        { key: "shortlist", label: "Shortlist" },
-        { key: "transfer_listed", label: "Transfer Listed" },
-        { key: "free_agent", label: "Free Agents" },
-        { key: "bosman", label: "Bosman" },
-        { key: "loan", label: "Loan Market" },
-        { key: "release_clause", label: "Release Clauses" },
-        { key: "open_market", label: "Open Leads" },
-      ];
-      const MARKET_PILL = {
-        shortlist: ["Shortlist", "b-green"],
-        scouted: ["Scouted", "b-green"],
-        transfer_listed: ["Listed", "b-amber"],
-        free_agent: ["Free Agent", "b-blue"],
-        bosman: ["Bosman", "b-amber"],
-        loan: ["Loan", "b-blue"],
-        release_clause: ["Clause", "b-slate"],
-        open_market: ["Open Lead", "b-blue"],
-      };
-      const SOURCE_LABEL = {
-        report: "Scout report",
-        mission: "Scout mission",
-        met: "Match obs.",
-        known: "Known",
-      };
-
-      const obsStorageKey = `wlf-obs:${club.id || club.name || "club"}:${club.seasonYear || "season"}`;
-      let observedMap = {};
-      try {
-        observedMap = JSON.parse(window.localStorage.getItem(obsStorageKey) || "{}");
-      } catch (_) {}
-      function saveObserved() {
-        try {
-          window.localStorage.setItem(obsStorageKey, JSON.stringify(observedMap));
-        } catch (_) {}
-      }
-
-      let activeChannel = "all";
-      let activeScope = "all";
-      let onlyNeeds = false;
-      let activePos = "ALL";
-      let queryText = "";
-      let scSortKey = "scanScore";
-      let scSortDir = -1;
-      let showAllRows = false;
-      const SCAN_LIMIT = 15;
-
-      const scannedTotal = Number(counts.scannedTotal || 0);
-      const scoutedCount = Number(counts.scouted || 0);
-      const openLeadsCount = Number(counts.needsScoutingCount || allCands.filter((c) => c.needsScouting).length);
-      const needsTxt = neededSlots.length ? ` · Needs: ${neededSlots.join(", ")}` : "";
-      metaEl.textContent = `${scannedTotal.toLocaleString("en-US")} players scanned · ${scoutedCount} scouted · ${openLeadsCount} open leads for observation${needsTxt}`;
-
-      if (neededSlots.length) {
-        needsBtn.style.display = "";
-        needsBtn.textContent = `Fits needs (${neededSlots.join(", ")})`;
-        needsBtn.addEventListener("click", () => {
-          onlyNeeds = !onlyNeeds;
-          needsBtn.classList.toggle("active", onlyNeeds);
-          showAllRows = false;
-          drawScanner();
-        });
-      }
-
-      const channelCounts = { all: allCands.length };
-      for (const def of CHANNEL_DEFS) {
-        if (def.key === "all") continue;
-        channelCounts[def.key] = allCands.filter((c) => (c.markets || []).includes(def.key)).length;
-      }
-      channelsHost.innerHTML = CHANNEL_DEFS.map((def) => {
-        const cnt = channelCounts[def.key] || 0;
-        const cls = def.key === activeChannel ? "btn active" : "btn";
-        return `<button class="${cls}" type="button" data-channel="${esc(def.key)}">${esc(def.label)} (${cnt})</button>`;
-      }).join("");
-
-      function updateQueueUi() {
-        const pinnedIds = Object.keys(observedMap).filter((id) => observedMap[id]);
-        queueBtn.textContent = `To Scout (${pinnedIds.length})`;
-        copyQueueBtn.style.display = pinnedIds.length ? "" : "none";
-      }
-      updateQueueUi();
-
-      function updateScannerHeaders() {
-        $$("#sec-scanner th.sortable").forEach((th) => {
-          const isSorted = th.dataset.sort === scSortKey;
-          th.classList.toggle("sorted", isSorted);
-          const ind = th.querySelector(".sort-ind");
-          if (ind) ind.textContent = isSorted ? (scSortDir === -1 ? "▼" : "▲") : "";
-        });
-      }
-
-      function fmtPot(pot) {
-        if (Array.isArray(pot) && pot.length === 2) return `${pot[0]}–${pot[1]}`;
-        if (pot != null && pot !== "") return String(pot);
-        return "";
-      }
-
-      function drawScanner() {
-        const q = queryText.trim().toLowerCase();
-        const rows = allCands.filter((c) => {
-          if (activeChannel !== "all" && !(c.markets || []).includes(activeChannel)) return false;
-          if (activeScope === "scouted" && !c.scouted) return false;
-          if (activeScope === "open" && !c.needsScouting) return false;
-          if (activeScope === "queue" && !observedMap[c.id]) return false;
-          if (onlyNeeds && !c.fitsNeed) return false;
-          if (activePos !== "ALL" && c.roleGroup !== activePos) return false;
-          if (q) {
-            const hay = `${c.name || ""} ${c.club || ""} ${c.league || ""} ${c.country || ""} ${c.role || ""} ${(c.altRoles || []).join(" ")} ${(c.markets || []).join(" ")}`.toLowerCase();
-            if (!hay.includes(q)) return false;
-          }
-          return true;
-        });
-
-        rows.sort((a, b) => {
-          const va = a[scSortKey];
-          const vb = b[scSortKey];
-          if (va == null && vb == null) return (b.scanScore || 0) - (a.scanScore || 0);
-          if (va == null) return 1;
-          if (vb == null) return -1;
-          if (typeof va === "number" || typeof vb === "number") {
-            const d = ((Number(va) || 0) - (Number(vb) || 0)) * scSortDir;
-            if (d !== 0) return d;
-          } else {
-            const d = String(va).localeCompare(String(vb)) * scSortDir;
-            if (d !== 0) return d;
-          }
-          return (b.scanScore || 0) - (a.scanScore || 0);
-        });
-
-        updateScannerHeaders();
-        const shouldCap = !showAllRows && rows.length > SCAN_LIMIT;
-        const visible = shouldCap ? rows.slice(0, SCAN_LIMIT) : rows;
-
-        tbody.innerHTML = visible.map((c) => {
-          const isPinned = Boolean(observedMap[c.id]);
-          const needPill = c.fitsNeed ? " " + badge("Need", "b-green", `Fits needed slot: ${(c.matchedNeeds || []).join(", ")}`) : "";
-          const footTxt = c.foot ? ` <span class="t-dim" style="font-size:11.5px">${esc(c.foot)}</span>` : "";
-          const altTxt = (c.altRoles || []).length ? `<span class="scanner-sub">Alt: ${esc(c.altRoles.join(", "))}</span>` : "";
-          const leagueSub = [c.league, c.country].filter(Boolean).join(" · ");
-          const clubCell = `<strong>${esc(c.club || "Free Agent")}</strong>${leagueSub ? `<span class="scanner-sub">${esc(leagueSub)}</span>` : ""}`;
-
-          let ovrCell;
-          if (c.rating != null) {
-            const potTxt = fmtPot(c.potential);
-            const srcTxt = c.scoutSource ? (SOURCE_LABEL[c.scoutSource] || c.scoutSource) : (meta.spoilersIncluded ? "Spoiler" : "Scouted");
-            ovrCell = `<span class="ovr-num ${ovrClass(c.rating, xiAvg)}">${esc(c.rating)}</span>${potTxt ? ` <span class="t-muted">/ ${esc(potTxt)}</span>` : ""}<span class="scanner-sub">${esc(srcTxt)}</span>`;
-          } else {
-            ovrCell = `${badge("Unscouted", "b-blue", "Hidden under fog-of-war — send scout to reveal OVR/POT")}<span class="scanner-sub">Observe to reveal</span>`;
-          }
-
-          const pubParts = [];
-          if (c.reputation != null) pubParts.push(`Rep ${c.reputation}`);
-          if (c.avgRating != null) pubParts.push(`Avg ${c.avgRating}`);
-          if (c.mins > 0) pubParts.push(`${c.mins}m`);
-          const pubSubParts = [];
-          if (c.goals > 0 || c.assists > 0) pubSubParts.push(`${c.goals}G ${c.assists}A`);
-          if (c.caps > 0) pubSubParts.push(`${c.caps} caps`);
-          const pubCell = `${esc(pubParts.join(" · ") || "—")}${pubSubParts.length ? `<span class="scanner-sub">${esc(pubSubParts.join(" · "))}</span>` : ""}`;
-
-          const feeParts = [];
-          if (c.isFreeAgent) feeParts.push('<span class="t-good">Free</span>');
-          else if (c.releaseClauseFee != null) feeParts.push(`Clause ${esc(fmtMoney(c.releaseClauseFee))}`);
-          else if (c.value != null) feeParts.push(esc(fmtMoney(c.value)));
-          else feeParts.push('<span class="t-dim">Masked</span>');
-          const contractSub = c.isFreeAgent
-            ? (c.freeSince ? `Free since ${c.freeSince}` : "Free agent")
-            : (c.contractEnd ? `${c.isExpiring ? "Bosman · " : ""}Ends ${c.contractEnd}` : "—");
-          const feeCell = `${feeParts.join(" ")}<span class="scanner-sub">${esc(contractSub)}</span>`;
-
-          const mktBadges = (c.markets || []).slice(0, 3).map((m) => {
-            const def = MARKET_PILL[m] || [m, "b-slate"];
-            const label = m === "loan" && !c.isLoanListed && c.isLoanOpportunity ? "Loan Lead" : def[0];
-            return badge(label, def[1]);
-          }).join("");
-
-          return `<tr class="${isPinned ? "row-observed" : ""}">
-            <td><input type="checkbox" class="obs-check" data-obs-id="${esc(c.id)}" ${isPinned ? "checked" : ""} aria-label="Pin ${esc(c.name)} to scout observation queue" /></td>
-            <td><strong>${esc(c.name)}</strong>${footTxt}${needPill}${altTxt}</td>
-            <td>${clubCell}</td>
-            <td><span class="role-txt ${roleClass(c.roleGroup)}">${esc(c.role)}</span></td>
-            <td>${esc(c.age != null ? c.age : "—")}</td>
-            <td>${ovrCell}</td>
-            <td>${pubCell}</td>
-            <td>${feeCell}</td>
-            <td><div class="scanner-markets">${mktBadges}</div><div class="scanner-hint">${esc(c.actionHint || "")}</div></td>
-          </tr>`;
-        }).join("") || '<tr><td colspan="9" class="empty-state" style="text-align:center">No market targets match the current filters.</td></tr>';
-
-        tbody.querySelectorAll(".obs-check").forEach((cb) => {
-          cb.addEventListener("change", () => {
-            const pid = cb.dataset.obsId;
-            if (cb.checked) observedMap[pid] = true;
-            else delete observedMap[pid];
-            saveObserved();
-            updateQueueUi();
-            const tr = cb.closest("tr");
-            if (tr) tr.classList.toggle("row-observed", cb.checked);
-            if (activeScope === "queue") drawScanner();
-          });
-        });
-
-        if (rows.length > SCAN_LIMIT) {
-          moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-scanner">${
-            showAllRows ? "Show fewer targets" : `Show all ${rows.length} matching targets`
-          }</button>`;
-          moreHost.querySelector('[data-el="toggle-scanner"]').addEventListener("click", () => {
-            showAllRows = !showAllRows;
-            drawScanner();
-          });
-        } else {
-          moreHost.innerHTML = "";
-        }
-      }
-
-      channelsHost.querySelectorAll("[data-channel]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          channelsHost.querySelectorAll("[data-channel]").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
-          activeChannel = btn.dataset.channel;
-          showAllRows = false;
-          drawScanner();
-        });
+            </tr>`).join("")}
+          </tbody>
+        </table></div>` : '<p class="empty-state">No players on your shortlist or watchlists yet.</p>'}
+      </div>
+    `;
+    shortlistDrawer.querySelectorAll("[data-sl-id]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const c = candById[tr.dataset.slId];
+        if (c) inspectMarketCandidate(c);
       });
+    });
 
-      scopeHost.querySelectorAll("[data-scope]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          scopeHost.querySelectorAll("[data-scope]").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
-          activeScope = btn.dataset.scope;
-          showAllRows = false;
-          drawScanner();
-        });
-      });
+    $('[data-el="toggle-depth-table"]').addEventListener("click", (e) => {
+      const open = depthDrawer.style.display === "none";
+      depthDrawer.style.display = open ? "" : "none";
+      e.currentTarget.classList.toggle("active", open);
+    });
+    $('[data-el="toggle-shortlist-panel"]').addEventListener("click", (e) => {
+      const open = shortlistDrawer.style.display === "none";
+      shortlistDrawer.style.display = open ? "" : "none";
+      e.currentTarget.classList.toggle("active", open);
+    });
 
-      posSelect.addEventListener("change", () => {
-        activePos = posSelect.value;
-        showAllRows = false;
+    const CHANNEL_DEFS = [
+      { key: "all", label: "All Markets" },
+      { key: "scouted", label: "Scouted Pool" },
+      { key: "shortlist", label: "Shortlist" },
+      { key: "transfer_listed", label: "Transfer Listed" },
+      { key: "free_agent", label: "Free Agents" },
+      { key: "bosman", label: "Bosman" },
+      { key: "loan", label: "Loan Market" },
+      { key: "release_clause", label: "Release Clauses" },
+      { key: "open_market", label: "Open Leads" },
+    ];
+    const channelsHost = $('[data-el="scanner-channels"]');
+    channelsHost.innerHTML = CHANNEL_DEFS.map((def) => {
+      const cnt = def.key === "all" ? allCands.length : allCands.filter((c) => (c.markets || []).includes(def.key)).length;
+      return `<button class="btn ${def.key === activeChannel ? "active" : ""}" type="button" data-channel="${esc(def.key)}">${esc(def.label)} (${cnt})</button>`;
+    }).join("");
+
+    const needsBtn = $('[data-el="scanner-needs-btn"]');
+    if (neededSlots.length) {
+      needsBtn.style.display = "";
+      needsBtn.textContent = `Fits needs (${neededSlots.join(", ")})`;
+      needsBtn.addEventListener("click", () => {
+        onlyNeeds = !onlyNeeds;
+        needsBtn.classList.toggle("active", onlyNeeds);
+        showAllScan = false;
         drawScanner();
       });
+    }
 
-      searchInput.addEventListener("input", () => {
-        queryText = searchInput.value;
-        showAllRows = false;
-        drawScanner();
-      });
-
+    function updateScannerHeaders() {
       $$("#sec-scanner th.sortable").forEach((th) => {
-        th.addEventListener("click", () => {
-          const key = th.dataset.sort;
-          if (scSortKey === key) scSortDir *= -1;
-          else {
-            scSortKey = key;
-            scSortDir = (key === "name" || key === "club" || key === "role" || key === "contractEnd") ? 1 : -1;
-          }
-          drawScanner();
+        const isSorted = th.dataset.sort === scSortKey;
+        th.classList.toggle("sorted", isSorted);
+        const ind = th.querySelector(".sort-ind");
+        if (ind) ind.textContent = isSorted ? (scSortDir === -1 ? "▼" : "▲") : "";
+      });
+    }
+
+    function drawScanner() {
+      const q = scanQuery.trim().toLowerCase();
+      const rows = allCands.filter((c) => {
+        if (activeChannel !== "all" && !(c.markets || []).includes(activeChannel)) return false;
+        if (activeScope === "scouted" && !c.scouted) return false;
+        if (activeScope === "open" && !c.needsScouting) return false;
+        if (activeScope === "queue" && !observedMap[c.id]) return false;
+        if (onlyNeeds && !c.fitsNeed) return false;
+        if (activeRoleChip) {
+          const rSet = [c.role, ...(c.altRoles || [])].map((r) => String(r || "").toUpperCase());
+          const norm = activeRoleChip.toUpperCase();
+          if (!rSet.includes(norm) && !(c.matchedNeeds || []).includes(activeRoleChip)) return false;
+        }
+        if (activePos !== "ALL" && c.roleGroup !== activePos) return false;
+        if (q) {
+          const hay = `${c.name || ""} ${c.club || ""} ${c.league || ""} ${c.country || ""} ${c.role || ""} ${(c.altRoles || []).join(" ")} ${(c.markets || []).join(" ")}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      rows.sort((a, b) => {
+        const va = a[scSortKey];
+        const vb = b[scSortKey];
+        if (va == null && vb == null) return (b.scanScore || 0) - (a.scanScore || 0);
+        if (va == null) return 1;
+        if (vb == null) return -1;
+        if (typeof va === "number" || typeof vb === "number") {
+          const d = ((Number(va) || 0) - (Number(vb) || 0)) * scSortDir;
+          if (d !== 0) return d;
+        } else {
+          const d = String(va).localeCompare(String(vb)) * scSortDir;
+          if (d !== 0) return d;
+        }
+        return (b.scanScore || 0) - (a.scanScore || 0);
+      });
+
+      updateScannerHeaders();
+      const LIMIT = 18;
+      const shouldCap = !showAllScan && rows.length > LIMIT;
+      const visible = shouldCap ? rows.slice(0, LIMIT) : rows;
+      const tbody = $('[data-el="scanner-tbody"]');
+
+      tbody.innerHTML = visible.map((c) => {
+        const isPinned = Boolean(observedMap[c.id]);
+        const isSel = selectedEntity && selectedEntity.kind === "market" && selectedEntity.data.id === c.id;
+        const needPill = c.fitsNeed ? " " + badge("Need", "b-green") : "";
+        let profCell;
+        if (c.rating != null) {
+          const potTxt = fmtPot(c.potential);
+          profCell = `<span class="ovr-num ${ovrClass(c.rating, xiAvg)}">${esc(c.rating)}</span>${potTxt ? ` <span class="t-dim">/ ${esc(potTxt)}</span>` : ""}<span class="cell-sub">${c.isFreeAgent ? "Free" : fmtMoney(c.value)}</span>`;
+        } else {
+          const pubBits = [];
+          if (c.reputation != null) pubBits.push(`Rep ${c.reputation}`);
+          if (c.avgRating != null) pubBits.push(`Avg ${c.avgRating}`);
+          if (c.releaseClauseFee != null) pubBits.push(`Clause ${fmtMoney(c.releaseClauseFee)}`);
+          profCell = `${badge("Unscouted", "b-blue")}<span class="cell-sub">${esc(pubBits.join(" · ") || "Public profile")}</span>`;
+        }
+        const mktBadges = (c.markets || []).slice(0, 2).map((m) => {
+          const def = MARKET_PILL[m] || [m, "b-slate"];
+          const label = m === "loan" && !c.isLoanListed && c.isLoanOpportunity ? "Loan Lead" : def[0];
+          return badge(label, def[1]);
+        }).join("");
+
+        return `<tr class="clickable ${isSel ? "selected" : ""} ${isPinned ? "row-observed" : ""}" data-cand-id="${esc(c.id)}">
+          <td><input type="checkbox" class="obs-check" data-obs-id="${esc(c.id)}" ${isPinned ? "checked" : ""} aria-label="Pin ${esc(c.name)}" /></td>
+          <td><strong>${esc(c.name)}</strong>${needPill}<span class="cell-sub">${c.isFreeAgent ? "Free agent" : (c.contractEnd ? "Ends " + esc(c.contractEnd) : "")}</span></td>
+          <td><strong>${esc(c.club || "Free Agent")}</strong>${c.league ? `<span class="cell-sub">${esc(c.league)}</span>` : ""}</td>
+          <td><span class="role-txt ${roleClass(c.roleGroup)}">${esc(c.role)}</span><span class="cell-sub">${c.age != null ? esc(c.age) + "yo" : "—"}</span></td>
+          <td>${profCell}</td>
+          <td><div class="mkt-badges">${mktBadges}</div><span class="cell-sub">${esc(c.actionHint || "")}</span></td>
+          <td class="row-cue">&#8250;</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="7" class="empty-state" style="text-align:center">No market targets match the current filters.</td></tr>';
+
+      tbody.querySelectorAll("[data-cand-id]").forEach((tr) => {
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest(".obs-check")) return;
+          $$("tbody tr.selected").forEach((r) => r.classList.remove("selected"));
+          tr.classList.add("selected");
+          const c = candById[tr.dataset.candId];
+          if (c) inspectMarketCandidate(c);
         });
       });
 
-      copyQueueBtn.addEventListener("click", () => {
-        const pinned = allCands.filter((c) => observedMap[c.id]);
-        if (!pinned.length) return;
-        const text = pinned
-          .map((c) => `${c.name} (${c.role}, ${c.age != null ? c.age + "yo" : "?"}) — ${c.club || "Free Agent"} [${(c.markets || []).join(", ")}] -> ${c.actionHint}`)
-          .join("\n");
-        const finishCopy = () => {
-          const prev = copyQueueBtn.textContent;
-          copyQueueBtn.textContent = "Copied!";
-          setTimeout(() => { copyQueueBtn.textContent = prev; }, 1400);
-        };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(finishCopy).catch(() => {});
-        } else {
-          const area = document.createElement("textarea");
-          area.value = text;
-          area.style.position = "fixed";
-          area.style.opacity = "0";
-          document.body.appendChild(area);
-          area.select();
-          try { document.execCommand("copy"); finishCopy(); } catch (_) {}
-          document.body.removeChild(area);
-        }
+      tbody.querySelectorAll(".obs-check").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const pid = cb.dataset.obsId;
+          if (cb.checked) observedMap[pid] = true;
+          else delete observedMap[pid];
+          saveObserved();
+          updateQueueBadges();
+          const tr = cb.closest("tr");
+          if (tr) tr.classList.toggle("row-observed", cb.checked);
+          if (selectedEntity && selectedEntity.kind === "market" && selectedEntity.data.id === pid) {
+            inspectMarketCandidate(selectedEntity.data);
+          } else if (!selectedEntity) {
+            renderInspectorDefault();
+          }
+          if (activeScope === "queue") drawScanner();
+        });
       });
 
+      const moreHost = $('[data-el="scanner-more"]');
+      if (rows.length > LIMIT) {
+        moreHost.innerHTML = `<button type="button" class="btn-link" data-el="toggle-scanner">${showAllScan ? "Show fewer targets" : `Show all ${rows.length} matching targets`}</button>`;
+        moreHost.querySelector('[data-el="toggle-scanner"]').addEventListener("click", () => {
+          showAllScan = !showAllScan;
+          drawScanner();
+        });
+      } else {
+        moreHost.innerHTML = "";
+      }
+    }
+
+    needsBar.querySelectorAll("[data-depth-role]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = btn.dataset.depthRole;
+        activeRoleChip = activeRoleChip === r ? null : r;
+        needsBar.querySelectorAll("[data-depth-role]").forEach((b) => b.classList.toggle("active", b.dataset.depthRole === activeRoleChip));
+        showAllScan = false;
+        drawScanner();
+      });
+    });
+
+    channelsHost.querySelectorAll("[data-channel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        channelsHost.querySelectorAll("[data-channel]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeChannel = btn.dataset.channel;
+        showAllScan = false;
+        drawScanner();
+      });
+    });
+
+    $$('[data-el="scanner-scope"] [data-scope]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$('[data-el="scanner-scope"] [data-scope]').forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeScope = btn.dataset.scope;
+        showAllScan = false;
+        drawScanner();
+      });
+    });
+
+    $('[data-el="scanner-pos"]').addEventListener("change", (e) => {
+      activePos = e.target.value;
+      showAllScan = false;
       drawScanner();
-    })();
+    });
+
+    $('[data-el="scanner-search"]').addEventListener("input", (e) => {
+      scanQuery = e.target.value;
+      showAllScan = false;
+      drawScanner();
+    });
+
+    $$("#sec-scanner th.sortable").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.sort;
+        if (scSortKey === key) scSortDir *= -1;
+        else { scSortKey = key; scSortDir = (key === "name" || key === "club" || key === "role") ? 1 : -1; }
+        drawScanner();
+      });
+    });
+
+    $('[data-el="scanner-copy-queue"]').addEventListener("click", (e) => {
+      const text = pinnedCandidates()
+        .map((c) => `${c.name} (${c.role}, ${c.age != null ? c.age + "yo" : "?"}) — ${c.club || "Free Agent"} [${(c.markets || []).join(", ")}] -> ${c.actionHint}`)
+        .join("\n");
+      copyToClipboard(text, e.currentTarget);
+    });
+
+    updateQueueBadges();
+    drawScanner();
+
+    // ================= VIEW 6: CLUB & BOARDROOM =================
+    const att = finances.lastSeasonAttendance || {};
+    const projects = finances.projects || {};
+    const projParts = [];
+    if (projects.facility) projParts.push(`${projects.facility.kind} L${projects.facility.level || "?"} (ready ${projects.facility.ready || "?"})`);
+    if (projects.stadium) projParts.push(`${projects.stadium.kind} +${(projects.stadium.seats || 0).toLocaleString("en-US")} seats (ready ${projects.stadium.ready || "?"})`);
+    const sponsorName = finances.activeSponsor
+      ? (finances.activeSponsor.name || finances.activeSponsor.sponsor || JSON.stringify(finances.activeSponsor))
+      : "None";
+
+    const econRows = [
+      ["Cash", fmtMoney(finances.cash)],
+      ["Est. annual revenue", fmtMoney(finances.estAnnualRevenue)],
+      ["Wage bill / yr", `${fmtMoney(finances.wageBillYearly)}${wagePct != null ? ` (${wagePct}%)` : ""}`],
+      ["Weekly cash flow", cf ? `${cf.weeklyNet >= 0 ? "+" : ""}${fmtMoney(cf.weeklyNet)} / wk${cf.runwayWeeks != null ? ` (~${cf.runwayWeeks}w runway)` : ""}` : "n/a"],
+      ["Bank loan", fmtMoney(finances.bankLoan || 0)],
+      ["Instalments owed", fmtMoney(finances.owedTotal || 0)],
+      ["Stadium", `${finances.stadiumName || "Stadium"} (${(finances.stadiumCapacity || 0).toLocaleString("en-US")} seats)`],
+      [`Average fill${att.season ? ` (${att.season})` : ""}`, att.avgFillPct != null ? `${att.avgFillPct}% (${att.sellouts || 0} sellouts)` : "n/a"],
+      ["Ticket price", finances.ticketPrice != null ? `${finances.ticketPrice} €` : "—"],
+      ["Main sponsor", sponsorName],
+    ];
+    if (projParts.length) econRows.push(["Active works", projParts.join("; ")]);
+    if (climate.supporters && climate.supporters.anger != null) {
+      econRows.push(["Supporter anger", `${Math.round(climate.supporters.anger)}%${climate.supporters.form ? ` (${climate.supporters.form})` : ""}`]);
+    }
+
+    const sellOns = finances.sellOns || {};
+    const sellOnRows = []
+      .concat((sellOns.incoming || []).map((s) => ({ name: s.playerName, dir: "Windfall", club: s.club, pct: `${s.sharePct}%`, est: fmtMoney(s.estWindfall) })))
+      .concat((sellOns.outgoing || []).map((s) => ({ name: s.playerName, dir: "Cut owed", club: s.holderClub, pct: `${s.sharePct}%`, est: fmtMoney(s.value) })));
+
+    const rec = manager.record || {};
+    const mgrRows = [
+      ["Manager", manager.name || "—"],
+      ["Record", `${rec.W || 0}W-${rec.D || 0}D-${rec.L || 0}L (${rec.managed || 0} managed)`],
+      ["Board confidence", manager.boardConfidence != null ? `${manager.boardConfidence}%` : "—"],
+      ["Ability points", `${((manager.skills || {}).takenNodes || []).length} taken (${(manager.skills || {}).freePoints || 0} free)`],
+      ["Backroom crew", `${(manager.crew || {}).allocatedSeats || 0} seats (${(manager.crew || {}).freeCrewPoints || 0} free)`],
+      ["Courses & licence", `${(manager.courses || {}).licenceLevel || "None"} · ${(manager.courses || {}).doneCount || 0} completed · ${((manager.courses || {}).running || []).length} running`],
+      ["Active promises", String((manager.activePromises || []).length)],
+    ];
+    if (youth.academyDeep) {
+      mgrRows.push(["Academy satellites", String(youth.academyDeep.satellitePartnersCount || 0)]);
+    }
+
+    $('[data-el="club-sub"]').textContent = `${club.name || "Club"} · Reputation ${club.reputation != null ? club.reputation : "—"} · Fan mood ${club.fanMood != null ? Math.round(club.fanMood) : "—"}`;
+    $('[data-el="club-grid"]').innerHTML = `
+      <div class="surface">
+        <div class="surface-head"><h3>Stadium, Cash Flow &amp; Sponsors</h3></div>
+        <dl class="kv-list">${econRows.map(([k, v]) => `<div class="kv-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <div class="surface">
+          <div class="surface-head"><h3>Economy &amp; Club Flags</h3>${clubFlags.length ? badge(String(clubFlags.length), "b-red") : badge("Healthy", "b-green")}</div>
+          <div class="surface-body">
+            ${clubFlags.length ? `<ul class="flag-list">${clubFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:0">Finances, sponsors, stadium pricing, and club climate look healthy.</p>'}
+          </div>
+        </div>
+
+        <div class="surface">
+          <div class="surface-head"><h3>Manager &amp; Backroom</h3></div>
+          <dl class="kv-list">${mgrRows.map(([k, v]) => `<div class="kv-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+        </div>
+      </div>
+
+      ${sellOnRows.length ? `
+        <div class="surface" style="grid-column:1 / -1">
+          <div class="surface-head"><h3>Active Sell-On Clauses</h3><span class="surface-meta">${sellOnRows.length} clause(s)</span></div>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Player</th><th>Type</th><th>Counterparty</th><th>Share</th><th>Est. / Value</th></tr></thead>
+            <tbody>
+              ${sellOnRows.slice(0, 10).map((r) => `<tr>
+                <td><strong>${esc(r.name)}</strong></td>
+                <td class="${r.dir === "Windfall" ? "t-good" : "t-amber"}">${esc(r.dir)}</td>
+                <td>${esc(r.club || "—")}</td>
+                <td>${esc(r.pct)}</td>
+                <td>${esc(r.est)}</td>
+              </tr>`).join("")}
+            </tbody>
+          </table></div>
+        </div>
+      ` : ""}
+    `;
+
+    // ================= NAVIGATION & KEYBOARD SHORTCUTS =================
+    $$("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => setActiveView(btn.dataset.nav));
+    });
+
+    if (activeKeyHandler) {
+      window.removeEventListener("keydown", activeKeyHandler);
+    }
+    const keyViews = ["pulse", "tactics", "squad", "dev", "market", "club"];
+    activeKeyHandler = (e) => {
+      const tag = (e.target && e.target.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) {
+        if (e.key === "Escape" && e.target) e.target.blur();
+        return;
+      }
+      if (e.key >= "1" && e.key <= "6") {
+        setActiveView(keyViews[Number(e.key) - 1]);
+      } else if (e.key === "/") {
+        const search = activeView === "market" ? $('[data-el="scanner-search"]') : (activeView === "squad" ? $('[data-el="squad-search"]') : null);
+        if (search) {
+          e.preventDefault();
+          search.focus();
+        }
+      } else if (e.key === "Escape") {
+        closeInspectorDrawer();
+        renderInspectorDefault();
+        $$("tbody tr.selected, .p-token.selected").forEach((el) => el.classList.remove("selected"));
+      }
+    };
+    window.addEventListener("keydown", activeKeyHandler);
+
+    setActiveView(activeView);
+    renderInspectorDefault();
   }
 
   if (typeof globalScope !== "undefined") {
