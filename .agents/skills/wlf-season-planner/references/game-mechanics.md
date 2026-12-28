@@ -28,7 +28,7 @@ Concise, community-maintained reference for **World League Football** (Steam App
   - Valid session IDs: `strength`, `endurance`, `speed`, `passing`, `finishing`, `crossing`, `pressing`, `smallSided`, `matchPrep`, `activation`, `recovery`, `rest`.
 - **Pre-season camp & friendlies:** Booking a pre-season camp (`training.camp`) builds fitness protection (`guard`) into the opening months. Avoid scheduling friendlies within 4 days of the first competitive match.
 - **Individual Focus (`individualGoal` / `goal`):** Up to **5** active focus slots. Reassign slots held by capped players (`potGap <= 1`) to younger players with large `potGap`.
-- **Playing time & morale:** High-upside youngsters (`age <= 22`, `potGap >= 8`) need real minutes (start in favourable fixtures, move to reserves, or loan). Long `benchStreak` (`>= 4` consecutive benched matches) erodes morale and risks `ROLE_PROMISE_BROKEN` / `unsettled`.
+- **Playing time, promises & mentoring:** High-upside youngsters (`age <= 22`, `potGap >= 8`) need real minutes (start in favourable fixtures, move to reserves, or loan — and check `loans.loanedOut` for starved recallable loanees). Long `benchStreak` (`>= 4`) or underused `contractClauses.rolePromise` (`STARTER`/`KEY`) players erode morale and risk `ROLE_PROMISE_BROKEN`. Pair U21 prospects with experienced mentors via `youthPlan`, and monitor new signings with `settled < 80%`.
 
 ---
 
@@ -45,7 +45,8 @@ Concise, community-maintained reference for **World League Football** (Steam App
 
 ## 4. Scouting, Transfers & Contracts
 
-- **Fog-of-war (`attributeMasking`):** Unscouted players have masked attributes (`scouting.known`). Send scouts to uncover true ratings, weaknesses, and wage demands before bidding.
+- **Fog-of-war (`attributeMasking`):** Unscouted players have masked attributes (`scouting.known`). Send scouts to uncover true ratings, weaknesses, and wage demands before bidding, and watch `scouting.activeAssignmentsCount` so scouts don't sit idle once assignments finish.
+- **Shortlists, loans & release clauses:** Track scouted shortlist targets (`scouting.shortlistResolved`) for Bosman expiry deals and `agentTalks` quotes, plan ahead for key loaned-in starters nearing `loanEnd`, and renegotiate low `releaseClause.fee` contracts (`<= 1.25x` market value) before rivals trigger them.
 - **Medical checks:** Run medical checks before finalizing transfers to catch hidden injury risks or negotiate a lower fee.
 - **Contract renewals:** Renew high-`potGap` core players well before their final 6 months (Bosman free-transfer risk). Offload unhappy, transfer-listed, or high-wage surplus depth (including 3rd+ first-team GKs).
 - **Deadline Day:** Moves hour-by-hour; complete primary signings early so late medicals or permits don't collapse deals.

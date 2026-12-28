@@ -539,6 +539,9 @@
           reinjury: Boolean(rawInj.reinjury),
         }
       : null;
+    const clauses = safeDict(player, "contractClauses");
+    const relClause = safeDict(player, "releaseClause");
+    const settledRaw = getOrNull(player, "settled");
     const row = {
       id: getOrNull(player, "id"),
       number: getOrNull(player, "number"),
@@ -563,6 +566,11 @@
       loanEnd: getOrNull(player, "loanEnd"),
       loanFromTeamId: getOrNull(player, "loanFromTeamId"),
       loanRole: getOrNull(player, "loanRole"),
+      rolePromise: getOrNull(clauses, "rolePromise"),
+      appearanceFee: getOrNull(clauses, "appearanceFee"),
+      releaseClauseFee: getOrNull(relClause, "fee"),
+      wageRefusals: player.wageRefusals || 0,
+      settled: isNumber(settledRaw) ? pyRound(settledRaw, 1) : null,
       morale: pyRound(player.morale || 0),
       energy: player.energy != null ? pyRound(player.energy) : null,
       injuredWeeks: player.injuredWeeks || 0,
@@ -1658,6 +1666,75 @@
           desc: "Rotate in or manage playing-time expectations before morale drops.",
         });
       }
+
+      const clauses = safeDict(player, "contractClauses");
+      const rolePromise = getOrNull(clauses, "rolePromise");
+      const apps = player.matchesPlayed || 0;
+      if (
+        (rolePromise === "STARTER" || rolePromise === "KEY") &&
+        playerInjuredWeeks(player) === 0 &&
+        (benchStreak >= 3 || (currentRound >= 5 && apps < currentRound * 0.45))
+      ) {
+        const msg = `Role Promise Risk: ${player.name} promised ${rolePromise} (${apps} apps, bench streak ${benchStreak})`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: `dev:role-promise:${slugify(player.name)}`,
+          tag: "Growth",
+          severity: "warn",
+          title: msg,
+          desc: "Increase playing time or adjust squad role expectations before morale breaks.",
+        });
+      }
+    }
+
+    // Youth mentoring tracker
+    const pidToName = {};
+    for (const p of squadRaw) {
+      if (isPlainObject(p)) pidToName[p.id] = p.name;
+    }
+    const mentoring = [];
+    for (const player of squadRaw) {
+      const yp = player.youthPlan;
+      if (isPlainObject(yp) && Object.keys(yp).length > 0) {
+        const mentorId = getOrNull(yp, "mentorId");
+        mentoring.push({
+          playerName: getOrNull(player, "name"),
+          age: getOrNull(player, "age"),
+          role: roleCode(player),
+          kind: getOrNull(yp, "kind"),
+          mentorName:
+            mentorId != null && Object.prototype.hasOwnProperty.call(pidToName, mentorId)
+              ? pidToName[mentorId]
+              : mentorId,
+          share: getOrNull(yp, "share"),
+          since: getOrNull(yp, "since"),
+        });
+      }
+    }
+    mentoring.sort((a, b) => cmpStr(a.playerName || "", b.playerName || ""));
+
+    if (!mentoring.length) {
+      const seniorGroups = new Set();
+      for (const p of squadRaw) {
+        if ((p.age || 0) >= 26) seniorGroups.add(roleGroup(roleCode(p)));
+      }
+      const eligibleU21s = squadRaw.filter(
+        (p) =>
+          (p.age || 99) <= 20 &&
+          (p.potential || 0) - (p.rating || 0) >= POT_GAP_STAR_THRESHOLD &&
+          seniorGroups.has(roleGroup(roleCode(p)))
+      );
+      if (eligibleU21s.length) {
+        const msg = `Youth Mentoring Unused: ${eligibleU21s.length} high-upside U21(s) have no mentor assigned`;
+        devFlags.push(msg);
+        structuredActions.push({
+          id: "dev:mentoring-available",
+          tag: "Growth",
+          severity: "info",
+          title: msg,
+          desc: "Pair promising U21 players with experienced veterans in Training -> Youth Plan.",
+        });
+      }
     }
 
     const activeFocusCount = growthRows.filter(
@@ -1762,7 +1839,124 @@
         flags: devFlags,
         activeFocusCount,
         trainingAudit,
+        mentoring,
         players: growthRows,
+      },
+      structuredActions,
+    ];
+  }
+
+  function analyzeLoans(career, userTeamId, squadRaw, playersMap, teamsById, xiAvg, calendarDate, seasonYear) {
+    const currRound = career.currentRound !== undefined ? career.currentRound : 1;
+    const loanedOut = [];
+    const loanedIn = [];
+    const loanFlags = [];
+    const structuredActions = [];
+
+    for (const [tid, plist] of Object.entries(playersMap || {})) {
+      if (tid === userTeamId || !Array.isArray(plist)) continue;
+      const toTeam = teamsById[tid] && teamsById[tid].name !== undefined ? teamsById[tid].name : tid;
+      for (const p of plist) {
+        if (!isPlainObject(p) || p.loanFromTeamId !== userTeamId) continue;
+        const rating = getOrNull(p, "rating");
+        const startR = getOrNull(p, "loanStartRating");
+        const delta = isNumber(rating) && isNumber(startR) ? rating - startR : null;
+        const avgR = getOrNull(p, "averageRating");
+        const mins = p.seasonMinutes || 0;
+        const recall = Boolean(p.loanRecall);
+        const role = roleCode(p);
+        const row = {
+          id: getOrNull(p, "id"),
+          name: getOrNull(p, "name"),
+          age: getOrNull(p, "age"),
+          role,
+          roleGroup: roleGroup(role),
+          rating,
+          potential: getOrNull(p, "potential"),
+          loanStartRating: startR,
+          ratingDelta: delta,
+          toTeam,
+          loanRole: getOrNull(p, "loanRole"),
+          loanEnd: getOrNull(p, "loanEnd"),
+          loanRecall: recall,
+          loanParentPays: p.loanParentPays || 0,
+          apps: p.matchesPlayed || 0,
+          mins,
+          avgRating: isNumber(avgR) ? pyRound(avgR, 2) : null,
+        };
+        loanedOut.push(row);
+        if (currRound >= 4 && mins < 180 && recall) {
+          const msg = `Starved Loanee (Recallable): ${row.name} (${row.age}yo, ${rating}/${row.potential}) has ${mins} mins at ${toTeam} — recall and re-loan`;
+          loanFlags.push(msg);
+          structuredActions.push({
+            id: `dev:loan-starved:${slugify(row.name || "")}`,
+            tag: "Growth",
+            severity: "warn",
+            title: msg,
+            desc: "Recall this loaned-out prospect and find a club offering regular starts.",
+          });
+        }
+      }
+    }
+
+    for (const p of squadRaw) {
+      if (!(p.isLoan || p.loanFromTeamId)) continue;
+      const fromId = getOrNull(p, "loanFromTeamId");
+      const fromTeam = fromId
+        ? (teamsById[fromId] && teamsById[fromId].name !== undefined ? teamsById[fromId].name : fromId)
+        : null;
+      const role = roleCode(p);
+      const rating = getOrNull(p, "rating");
+      const loanEnd = getOrNull(p, "loanEnd");
+      const rowIn = {
+        id: getOrNull(p, "id"),
+        name: getOrNull(p, "name"),
+        age: getOrNull(p, "age"),
+        role,
+        roleGroup: roleGroup(role),
+        rating,
+        potential: getOrNull(p, "potential"),
+        fromTeam,
+        loanRole: getOrNull(p, "loanRole"),
+        loanEnd,
+        loanFeePaid: p.loanFeePaid || 0,
+        loanParentPays: p.loanParentPays || 0,
+        loanRecall: Boolean(p.loanRecall),
+        apps: p.matchesPlayed || 0,
+        mins: p.seasonMinutes || 0,
+      };
+      loanedIn.push(rowIn);
+      if (isNumber(rating) && rating >= xiAvg - 2 && isExpiringContract(loanEnd, calendarDate, seasonYear)) {
+        const msg = `Key Loan Ending: ${rowIn.name} (${role}, OVR ${rating}) returns to ${fromTeam || "parent club"} on ${loanEnd}`;
+        loanFlags.push(msg);
+        structuredActions.push({
+          id: `mkt:loan-ending:${slugify(rowIn.name || "")}`,
+          tag: "Market",
+          severity: "warn",
+          title: msg,
+          desc: "Scout a permanent replacement or negotiate a loan extension before the summer window.",
+        });
+      }
+    }
+
+    loanedOut.sort((a, b) => {
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      return cmpStr(a.name || "", b.name || "");
+    });
+    loanedIn.sort((a, b) => {
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      return cmpStr(a.name || "", b.name || "");
+    });
+
+    return [
+      {
+        loanedOut,
+        loanedIn,
+        flags: loanFlags,
       },
       structuredActions,
     ];
@@ -2274,8 +2468,18 @@
       inboxCutoff
     );
     const [marketDigest, mktActions] = analyzeMarket(squad, tacticsDigest.lineup);
+    const [loansDigest, loanActions] = analyzeLoans(
+      career,
+      userTeamId,
+      squadRaw,
+      playersMap,
+      teamsById,
+      marketDigest.xiAvgRating,
+      calendarDate,
+      seasonYear
+    );
 
-    // Free agents (fog-of-war safe unless includeSpoilers)
+    // Free agents, fog-of-war-safe shortlist resolution, idle scouts & agent talks
     const scouting = safeDict(career, "scouting");
     const knownIds = new Set(Object.keys(safeDict(scouting, "known")));
     const faCandidates = [];
@@ -2293,6 +2497,184 @@
       return (a.wageWeekly || 0) - (b.wageWeekly || 0);
     });
     const faSliced = faCandidates.slice(0, maxFreeAgents);
+
+    const globalPlayers = {};
+    for (const [tid, plist] of Object.entries(playersMap)) {
+      if (!Array.isArray(plist)) continue;
+      const cname = teamsById[tid] && teamsById[tid].name !== undefined ? teamsById[tid].name : tid;
+      for (const p of plist) {
+        if (isPlainObject(p) && p.id) {
+          globalPlayers[p.id] = [p, cname];
+        }
+      }
+    }
+    for (const p of career.freeAgents || []) {
+      if (isPlainObject(p) && p.id && !Object.prototype.hasOwnProperty.call(globalPlayers, p.id)) {
+        globalPlayers[p.id] = [p, "Free Agent"];
+      }
+    }
+
+    const rawAgentTalks = safeDict(career, "agentTalks");
+    const agentByPid = {};
+    const agentTalksSummary = [];
+    for (const talk of Object.values(rawAgentTalks)) {
+      if (!isPlainObject(talk) || !talk.playerId) continue;
+      const pid = talk.playerId;
+      const plEntry = globalPlayers[pid];
+      const plName = plEntry ? getOrNull(plEntry[0], "name") : pid;
+      const item = {
+        playerId: pid,
+        playerName: plName,
+        matter: getOrNull(talk, "matter"),
+        locked: Boolean(talk.locked),
+        day: getOrNull(talk, "day"),
+        quotes: getOrNull(talk, "quotes"),
+      };
+      agentByPid[pid] = item;
+      agentTalksSummary.push(item);
+    }
+    agentTalksSummary.sort((a, b) => {
+      const c1 = cmpStr(b.day || "", a.day || "");
+      if (c1 !== 0) return c1;
+      return cmpStr(b.playerId || "", a.playerId || "");
+    });
+
+    const targetIds = [];
+    const seenTargets = new Set();
+    for (const pid of career.shortlist || []) {
+      if (typeof pid === "string" && !seenTargets.has(pid)) {
+        seenTargets.add(pid);
+        targetIds.push(pid);
+      }
+    }
+    for (const wl of career.watchLists || []) {
+      if (isPlainObject(wl)) {
+        for (const pid of wl.ids || []) {
+          if (typeof pid === "string" && !seenTargets.has(pid)) {
+            seenTargets.add(pid);
+            targetIds.push(pid);
+          }
+        }
+      }
+    }
+
+    const shortlistResolved = [];
+    for (const pid of targetIds) {
+      const entry = globalPlayers[pid];
+      if (!entry) continue;
+      const [p, clubName] = entry;
+      const isKnown = knownIds.has(pid);
+      const role = roleCode(p);
+      if (isKnown || includeSpoilers) {
+        const potVal = includeSpoilers ? getOrNull(p, "potential") : getOrNull(p, "potentialBand");
+        const cEnd = getOrNull(p, "contractEnd");
+        shortlistResolved.push({
+          id: pid,
+          name: getOrNull(p, "name"),
+          club: clubName,
+          age: getOrNull(p, "age"),
+          role,
+          roleGroup: roleGroup(role),
+          rating: getOrNull(p, "rating"),
+          potential: potVal,
+          wageYearly: pyRound((p.wage || 0) * 52),
+          value: p.value || 0,
+          contractEnd: cEnd,
+          isExpiring: isExpiringContract(cEnd, calendarDate, seasonYear),
+          scouted: isKnown,
+          agentTalk: agentByPid[pid] || null,
+        });
+      } else {
+        shortlistResolved.push({
+          id: pid,
+          name: getOrNull(p, "name"),
+          club: clubName,
+          age: getOrNull(p, "age"),
+          role,
+          roleGroup: roleGroup(role),
+          rating: null,
+          potential: null,
+          wageYearly: null,
+          value: null,
+          contractEnd: null,
+          isExpiring: false,
+          scouted: false,
+          agentTalk: agentByPid[pid] || null,
+        });
+      }
+    }
+    shortlistResolved.sort((a, b) => {
+      const sa = a.scouted ? 0 : 1;
+      const sb = b.scouted ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      const ra = -(a.rating || 0);
+      const rb = -(b.rating || 0);
+      if (ra !== rb) return ra - rb;
+      return cmpStr(a.name || "", b.name || "");
+    });
+
+    const assignments = Array.isArray(scouting.assignments) ? scouting.assignments : [];
+    let activeAssignmentsCount = 0;
+    for (const a of assignments) {
+      if (
+        isPlainObject(a) &&
+        !a.done &&
+        (!calendarDate || (a.endsOn || "") > calendarDate)
+      ) {
+        activeAssignmentsCount += 1;
+      }
+    }
+    const completedAssignmentsCount = assignments.length - activeAssignmentsCount;
+    if (assignments.length > 0 && activeAssignmentsCount === 0) {
+      const msg = `Scouting Idle: all ${assignments.length} assignment(s) finished — send scouts out`;
+      marketDigest.marketNeeds.push(msg);
+      mktActions.push({
+        id: "mkt:scouting-idle",
+        tag: "Market",
+        severity: "info",
+        title: msg,
+        desc: "Open Scouting -> Assignments to dispatch scouts to target leagues or regions.",
+      });
+    }
+
+    // Release clause poaching risk for own non-loan players
+    const clauseActions = [];
+    for (const p of squad) {
+      const fee = p.releaseClauseFee;
+      const val = p.value || 0;
+      if (!p.isLoan && isNumber(fee) && fee > 0 && val > 0 && fee <= val * 1.25) {
+        const msg = `Release Clause Risk: ${p.name} clause ${fmtComma(pyRound(fee))} € is close to market value (${fmtComma(pyRound(val))} €)`;
+        clauseActions.push({
+          id: `contract:release-clause:${slugify(p.name)}`,
+          tag: "Contract",
+          severity: "warn",
+          title: msg,
+          desc: "Renegotiate contract to raise or remove the release clause before clubs trigger it.",
+        });
+      }
+    }
+
+    // Active promises from career.contacts.promises
+    const activePromises = (safeDict(career, "contacts").promises || [])
+      .filter((pr) => isPlainObject(pr) && !pr.settled && pr.state === "RUNS")
+      .map((pr) => ({
+        kind: getOrNull(pr, "kind"),
+        given: getOrNull(pr, "given"),
+        to: getOrNull(pr, "to"),
+        fixtureId: getOrNull(pr, "fixtureId"),
+      }));
+    activePromises.sort((a, b) => {
+      const c1 = cmpStr(b.given || "", a.given || "");
+      if (c1 !== 0) return c1;
+      return cmpStr(b.kind || "", a.kind || "");
+    });
+
+    const rawNegotiations = career.negotiations;
+    const negotiationsList = Array.isArray(rawNegotiations)
+      ? rawNegotiations
+      : isPlainObject(rawNegotiations)
+      ? Object.values(rawNegotiations)
+      : [];
 
     // Manager contract & abilities
     const manager = safeDict(career, "manager");
@@ -2343,7 +2725,9 @@
     }
     actionItems.push(...tacActions);
     actionItems.push(...devActions);
+    actionItems.push(...loanActions);
     actionItems.push(...econActions);
+    actionItems.push(...clauseActions);
     for (const player of renewalPriorities.slice(0, 4)) {
       actionItems.push({
         id: `contract:${slugify(player.name)}:${player.contractEnd || ""}`,
@@ -2353,7 +2737,7 @@
         desc: `Expires ${player.contractEnd} · ${fmtComma(player.wageYearly)} €/yr`,
       });
     }
-    actionItems.push(...mktActions.slice(0, 4));
+    actionItems.push(...mktActions.slice(0, 5));
 
     const leagueDisplay = league.name || league.shortName || getOrNull(team, "leagueId");
     const leagueTotalRounds = league.totalRounds || getOrNull(career, "totalRounds");
@@ -2414,6 +2798,7 @@
           freePoints,
           earnedLog: getOrNull(skills, "earned"),
         },
+        activePromises,
       },
       actionItems,
       seasonReview: getOrNull(career, "seasonReview"),
@@ -2421,6 +2806,7 @@
       tactics: tacticsDigest,
       training: getOrNull(team, "training"),
       growthAndDev: growthDigest,
+      loans: loansDigest,
       preseason: {
         season: getOrNull(preseason, "season"),
         camp: getOrNull(preseason, "camp"),
@@ -2461,11 +2847,15 @@
       },
       scouting: {
         knownCount: knownIds.size,
-        assignments: scouting.assignments || [],
+        assignments,
+        activeAssignmentsCount,
+        completedAssignmentsCount,
         watchLists: career.watchLists || [],
         shortlist: career.shortlist || [],
+        shortlistResolved,
+        agentTalks: agentTalksSummary,
         incomingOffers: career.incomingOffers || [],
-        negotiations: career.negotiations || [],
+        negotiations: negotiationsList,
       },
       freeAgentHighlights: faSliced,
       recentInboxAlerts: inboxAlerts.slice(0, 30),

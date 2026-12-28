@@ -743,7 +743,13 @@
         if (p.isTransferListed) statusParts.push(badge("Listed", "b-red"));
         if (p.injuredWeeks > 0) statusParts.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
         if (p.suspendedMatches > 0) statusParts.push(badge(`Susp ${p.suspendedMatches}m`, "b-red"));
+        if (!p.isLoan && p.releaseClauseFee && p.value && p.releaseClauseFee <= p.value * 1.25) {
+          statusParts.push(badge("Clause", "b-amber", `Release clause ${fmtMoney(p.releaseClauseFee)}`));
+        }
         if (p.isLoan) statusParts.push(`<span class="t-muted" style="font-size:12px">Loan</span>`);
+        if (p.settled != null && p.settled < 80) {
+          statusParts.push(`<span class="t-muted" style="font-size:12px">Adapting ${esc(p.settled)}%</span>`);
+        }
         if (p.individualGoal) {
           statusParts.push(`<span class="t-muted" style="font-size:12px">Focus: ${esc(p.individualGoal.group || "active")}</span>`);
         }
@@ -841,6 +847,12 @@
       const devFlags = growth.flags || [];
       const topDev = (growth.players || []).filter((p) => (p.potGap || 0) >= 3);
       const youth = DIGEST.youth || {};
+      const loans = DIGEST.loans || {};
+      const loanedOut = loans.loanedOut || [];
+      const loanedIn = loans.loanedIn || [];
+      const loanRows = []
+        .concat(loanedOut.map((l) => ({ ...l, dir: "Out", club: l.toTeam })))
+        .concat(loanedIn.map((l) => ({ ...l, dir: "In", club: l.fromTeam || "Parent" })));
       const youthRows = []
         .concat((youth.intakeBoys || []).map((y) => ({ ...y, src: "Intake" })))
         .concat((youth.academyBoys || []).map((y) => ({ ...y, src: "Academy" })))
@@ -879,6 +891,22 @@
             ` : '<p class="empty-state">No youth or reserve prospects listed.</p>'}
           </div>
         </div>
+        ${loanRows.length ? `
+          <div style="grid-column: 1 / -1">
+            <div class="col-head sub">
+              <h3>Loan Army</h3>
+              <span class="card-meta">${loanedOut.length} out, ${loanedIn.length} in</span>
+            </div>
+            <div class="ledger-box" data-el="loans-table-host">
+              ${(loans.flags || []).length ? `<div class="flag-inline"><ul class="flag-list">${(loans.flags || []).map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Dir</th><th>Club</th><th>Role</th><th>Age</th><th>OVR</th><th>Mins</th><th>Ends</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            </div>
+          </div>
+        ` : ""}
       `;
 
       if (topDev.length) {
@@ -912,6 +940,31 @@
             <td>${esc(y.potential != null ? y.potential : "Masked")}</td>
           </tr>`,
           "No youth or reserve prospects listed."
+        );
+      }
+
+      if (loanRows.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="loans-table-host"]'),
+          loanRows,
+          8,
+          (l) => {
+            const recallBadge = l.dir === "Out" && l.loanRecall && (l.mins || 0) < 180
+              ? " " + badge("Recall?", "b-amber")
+              : "";
+            const deltaTxt = l.ratingDelta ? ` (${l.ratingDelta > 0 ? "+" : ""}${l.ratingDelta})` : "";
+            return `<tr>
+              <td><strong>${esc(l.name)}</strong>${recallBadge}</td>
+              <td class="t-muted">${esc(l.dir)}</td>
+              <td>${esc(l.club || "—")}</td>
+              <td><span class="role-txt ${roleClass(l.roleGroup)}">${esc(l.role)}</span></td>
+              <td>${esc(l.age != null ? l.age : "—")}</td>
+              <td>${esc(l.rating != null ? l.rating : "—")}${esc(deltaTxt)}</td>
+              <td>${esc(l.mins || 0)}</td>
+              <td>${esc(l.loanEnd || "—")}</td>
+            </tr>`;
+          },
+          "No active loans."
         );
       }
     })();
@@ -962,6 +1015,8 @@
       const renewals = DIGEST.renewalPriorities || [];
       const sells = market.sellCandidates || [];
       const freeAgents = DIGEST.freeAgentHighlights || [];
+      const scouting = DIGEST.scouting || {};
+      const shortlist = scouting.shortlistResolved || [];
 
       const grid = $('[data-el="market-grid"]');
       grid.innerHTML = `
@@ -1031,6 +1086,22 @@
             ` : '<p class="empty-state">No scouted free agents available. Unscouted players remain hidden.</p>'}
           </div>
         </div>
+
+        ${shortlist.length ? `
+          <div style="grid-column: 1 / -1">
+            <div class="col-head sub">
+              <h3>Shortlist Tracker</h3>
+              <span class="card-meta">${shortlist.filter((s) => s.scouted).length} of ${shortlist.length} scouted</span>
+            </div>
+            <div class="ledger-box" data-el="shortlist-host">
+              <div class="table-scroll"><table>
+                <thead><tr><th>Player</th><th>Club</th><th>Role</th><th>Age</th><th>OVR</th><th>Value</th><th>Contract</th></tr></thead>
+                <tbody></tbody>
+              </table></div>
+              <div data-el="more-slot"></div>
+            </div>
+          </div>
+        ` : ""}
       `;
 
       if (renewals.length) {
@@ -1081,6 +1152,28 @@
             <td>${fmtMoney(f.wageYearly)}</td>
           </tr>`,
           "No scouted free agents available."
+        );
+      }
+
+      if (shortlist.length) {
+        bindExpandableTable(
+          grid.querySelector('[data-el="shortlist-host"]'),
+          shortlist,
+          8,
+          (s) => {
+            const expBadge = s.scouted && s.isExpiring ? " " + badge("Bosman", "b-amber") : "";
+            const unscoutedTag = !s.scouted ? ' <span class="t-dim" style="font-size:11.5px">(unscouted)</span>' : "";
+            return `<tr>
+              <td><strong>${esc(s.name)}</strong>${expBadge}${unscoutedTag}</td>
+              <td>${esc(s.club || "—")}</td>
+              <td><span class="role-txt ${roleClass(s.roleGroup)}">${esc(s.role)}</span></td>
+              <td>${esc(s.age != null ? s.age : "—")}</td>
+              <td>${esc(s.rating != null ? s.rating : "—")}</td>
+              <td>${s.value != null ? fmtMoney(s.value) : "—"}</td>
+              <td>${esc(s.contractEnd || "—")}</td>
+            </tr>`;
+          },
+          "No shortlisted targets."
         );
       }
     })();

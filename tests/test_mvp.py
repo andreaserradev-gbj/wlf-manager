@@ -647,6 +647,123 @@ class TestWlfMvp(unittest.TestCase):
         self.assertIn("Recovery Training Active", gflags)
         self.assertEqual(d["growthAndDev"]["trainingAudit"]["risk"], 1.24)
 
+    def test_wave2_loans_shortlist_scouting_promises_clauses_and_mentoring(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        squad = career["playersMap"]["t1"]
+
+        # Loaned-in key starter ending soon
+        squad[9]["isLoan"] = True
+        squad[9]["loanFromTeamId"] = "t2"
+        squad[9]["loanEnd"] = "2027-06-30"
+        squad[9]["loanRole"] = "KEY"
+        squad[9]["loanFeePaid"] = 250_000
+        # Loaned-out starved recallable prospect at t2
+        career["playersMap"]["t2"].append({
+            "id": "lo_starved",
+            "name": "Benched Loanee",
+            "age": 20,
+            "role": "ST",
+            "rating": 62,
+            "potential": 78,
+            "loanStartRating": 61,
+            "loanFromTeamId": "t1",
+            "loanRole": "STARTER",
+            "loanEnd": "2027-06-30",
+            "loanRecall": True,
+            "matchesPlayed": 1,
+            "seasonMinutes": 40,
+            "averageRating": 6.45,
+        })
+        # Role promise at risk + low release clause + adapting player
+        squad[11]["contractClauses"] = {"rolePromise": "STARTER", "appearanceFee": 5000}
+        squad[6]["releaseClause"] = {"fee": 800_000}  # value=700k -> <= 1.25x
+        squad[7]["settled"] = 68.4
+
+        # Shortlist with 1 scouted (expiring Bosman) and 1 unscouted (must remain fog-of-war masked)
+        career["playersMap"]["t2"].append({
+            "id": "sl_known",
+            "name": "Bosman Target",
+            "age": 25,
+            "role": "RB",
+            "rating": 74,
+            "potential": 79,
+            "potentialBand": "75-82",
+            "wage": 600,
+            "value": 900_000,
+            "contractEnd": "2027-06-30",
+        })
+        career["playersMap"]["t2"].append({
+            "id": "sl_hidden",
+            "name": "Masked Target",
+            "age": 21,
+            "role": "ST",
+            "rating": 82,
+            "potential": 91,
+            "wage": 900,
+            "value": 5_000_000,
+            "contractEnd": "2027-06-30",
+        })
+        career["scouting"]["known"]["sl_known"] = True
+        career["scouting"]["assignments"] = [
+            {"id": "a1", "country": "ENG", "done": True, "endsOn": "2026-09-30"}
+        ]
+        career["shortlist"] = ["sl_known"]
+        career["watchLists"] = [{"id": "main", "ids": ["sl_known", "sl_hidden"]}]
+        career["agentTalks"] = {
+            "ag1": {"playerId": "sl_known", "matter": "TRANSFER", "locked": False, "day": "2026-10-10", "quotes": {"wage": 750}}
+        }
+        career["contacts"] = {
+            "promises": [
+                {"kind": "TITLE", "given": "2026-08-01", "to": "JOURNALIST:1", "state": "RUNS", "settled": False},
+                {"kind": "OLD", "given": "2026-07-01", "to": "JOURNALIST:2", "state": "DONE", "settled": True},
+            ]
+        }
+
+        path = self.save_path.parent / "wave2.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path, include_spoilers=False)
+
+        # Loans
+        self.assertEqual(len(d["loans"]["loanedOut"]), 1)
+        self.assertEqual(d["loans"]["loanedOut"][0]["ratingDelta"], 1)
+        self.assertEqual(len(d["loans"]["loanedIn"]), 1)
+        lflags = "\n".join(d["loans"]["flags"])
+        self.assertIn("Starved Loanee (Recallable): Benched Loanee", lflags)
+        self.assertIn("Key Loan Ending: Drew Striker", lflags)
+
+        # Shortlist fog-of-war safety & idle scouts
+        sl = d["scouting"]["shortlistResolved"]
+        self.assertEqual(len(sl), 2)
+        known_row = next(r for r in sl if r["id"] == "sl_known")
+        hidden_row = next(r for r in sl if r["id"] == "sl_hidden")
+        self.assertTrue(known_row["scouted"])
+        self.assertTrue(known_row["isExpiring"])
+        self.assertEqual(known_row["potential"], "75-82")
+        self.assertEqual(known_row["agentTalk"]["matter"], "TRANSFER")
+        self.assertFalse(hidden_row["scouted"])
+        self.assertIsNone(hidden_row["rating"])
+        self.assertIsNone(hidden_row["potential"])
+        self.assertIsNone(hidden_row["value"])
+        self.assertEqual(d["scouting"]["activeAssignmentsCount"], 0)
+        self.assertIn("Scouting Idle", "\n".join(d["marketAudit"]["marketNeeds"]))
+
+        # Promises, release clause & mentoring
+        gflags = "\n".join(d["growthAndDev"]["flags"])
+        self.assertIn("Role Promise Risk: Leo Wonderkid promised STARTER", gflags)
+        self.assertIn("Youth Mentoring Unused", gflags)
+        action_ids = {a["id"] for a in d["actionItems"]}
+        self.assertIn("contract:release-clause:taylor-play", action_ids)
+        self.assertEqual(len(d["manager"]["activePromises"]), 1)
+        self.assertEqual(d["manager"]["activePromises"][0]["kind"], "TITLE")
+
+        # HTML renders Loan Army and Shortlist Tracker cleanly
+        html_out = render_dashboard.render_html(d)
+        self.assertIn("Loan Army", html_out)
+        self.assertIn("Shortlist Tracker", html_out)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

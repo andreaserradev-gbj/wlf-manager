@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.6.0 - 2026-12-28 — Loan Army Tracker, Fog-of-War Shortlist Hub & Promise Governance
+
+Adds loaned-out/loaned-in tracking with recall alerts, a fog-of-war-safe shortlist & scouting hub, role/media promise governance, release-clause poaching checks, and youth mentoring audits to both the CLI and web app.
+
+### Added
+
+- **Loan Army tracker (`loans`)** — Scans all clubs for players loaned out from your club (tracking apps, minutes, rating growth, and recall eligibility) alongside loaned-in players, flagging starved recallable loanees (`< 180` mins) and key loaned-in starters returning at season end.
+- **Fog-of-war-safe Shortlist Tracker (`scouting.shortlistResolved`)** — Resolves `shortlist` and `watchLists` IDs against `scouting.known`, surfacing club, role, OVR, value, Bosman expiry badges, and `agentTalks` quotes for scouted targets while masking unscouted attributes.
+- **Idle scouting alert** — Counts active vs finished `scouting.assignments` and alerts when all scout missions have completed and scouts are sitting idle.
+- **Role promises, release clauses, adaptation & youth mentoring** — Flags underused `STARTER`/`KEY` `contractClauses.rolePromise` players, release clauses close to market value (`<= 1.25x`), active media/board promises (`contacts.promises`), adapting signings (`settled < 80%`), and unused U21 youth mentoring (`youthPlan`).
+
+### Fixed
+
+- **Normalized `scouting.negotiations` parity** — Normalizes dict-backed schema-63 `negotiations` to a list across both Python and JS extractors.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `analyze_loans` / `analyzeLoans`, shortlist/watchlist resolution, `agentTalks` summary, idle assignment detection, release-clause/role-promise/mentoring checks, and `manager.activePromises` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` with Loan Army, Shortlist Tracker, and `Clause`/`Adapting` squad indicators.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.5.0 - 2026-12-28 — Matchday Dossier, Net Loan Wages & Training Load Audits
 
 Fixes schema-63 transfer budget and loan-wage accounting while adding pre-match dossiers, unavailable/yellow-card starter checks, set-piece taker audits, playoff/continental fixtures, and training-load alerts across both the CLI and web app.
@@ -121,6 +145,35 @@ Fixes three false-positive warnings discovered during live career play so your A
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.5.0 - 2026-12-28 — Matchday Dossier, Net Loan Wages & Training Load Audits
+
+Fixes schema-63 transfer budget and loan-wage accounting while adding pre-match dossiers, unavailable/yellow-card starter checks, set-piece taker audits, playoff/continental fixtures, and training-load alerts across both the CLI and web app.
+
+### Added
+
+- **Pre-match dossier (`nextMatchPreview`)** — Surfaces weather, pitch wear, derby flags (`rivals`), referee strictness (`referees`), and fixture turnaround congestion on the next match, with automatic alerts for strict referees under aggressive tackling, heavy pitch wear under short build-up, and `<= 3`-day fixture turnarounds.
+- **Matchday availability & discipline alerts** — Flags injured or suspended starters in the Starting XI (with red `INJ`/`SUSP` pitch markers) and tracks starters sitting on 4+ yellow cards.
+- **Set-piece taker & Plan B familiarity audits** — Compares assigned corner, free-kick, and penalty takers against starter `abilityProfile.values`, flags takers omitted from the XI or outclassed by 12+ points, and flags Plan B formations below 60% familiarity.
+- **Playoff & continental fixtures** — Includes `divisionPlayoffs.fixtures` (`(Playoff)`) and distinguishes continental cup ties (`(Cont.)`) from domestic cups in recent results and upcoming fixtures.
+- **Automated training focus & load alerts** — Flags neglected `training.focus` groups (`< 35%`), elevated `facilities.training.risk` (`>= 1.15x`), and `RECOVERY` templates left active when starters are rested with no imminent match.
+
+### Fixed
+
+- **Net loan wage bill & loan expiry accuracy** — Subtracts `loanParentPays` on loaned-in players and adds parent-paid wages on loaned-out players so `wageBillYearly` matches WLF's actual weekly payroll; excludes loaned-in players from `expiringContracts` (showing `loanEnd` instead).
+- **Schema-63 `transferBudget` display** — Resolves `{ window, own }` transfer budget objects so the dashboard KPI strip renders the real transfer budget instead of `—`.
+
+<details>
+<summary>Technical details</summary>
+
+- Updated `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored every change 1:1 in `web/wlf-extractor.js` (`_resolve_transfer_budget`, `_days_between`, `_iter_extra_fixtures`, `_player_injured_weeks`, `_player_suspended_matches`, `nextMatchPreview`, `disciplineRisks`, `setPieceAudit`, `trainingAudit`, and net loan wage calculation).
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css` with `INJ`/`SUSP` pitch badges, the `.match-dossier` strip, `(Cont.)`/`(Playoff)` tags, and loan wage/expiry display in the Squad Ledger.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.4.0...v0.5.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.4.0...v0.5.0)
 
 ## v0.4.0 - 2026-12-28 — Cup Fixtures, Match Post-Mortems & Tactical Diagnostics
 
