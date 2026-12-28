@@ -52,6 +52,27 @@ def _make_indexeddb_blob(payload_dict: dict) -> bytes:
     return header + compressed + b"\x00\x00"
 
 
+def _make_snappy_wlfjson_blob(payload_dict: dict) -> bytes:
+    raw_json = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+    v8_buf = b'\xff\x15\xfe\x00\xff\x10o"\x07wlfJson"' + _encode_leb128(len(raw_json)) + raw_json + b"{\x01"
+    snappy = bytearray(_encode_leb128(len(v8_buf)))
+    pos = 0
+    while pos < len(v8_buf):
+        chunk = v8_buf[pos : pos + 4096]
+        clen = len(chunk) - 1
+        if clen < 60:
+            snappy.append(clen << 2)
+        elif clen < 256:
+            snappy.append(60 << 2)
+            snappy.append(clen)
+        else:
+            snappy.append(61 << 2)
+            snappy.extend(clen.to_bytes(2, "little"))
+        snappy.extend(chunk)
+        pos += len(chunk)
+    return b"\xff\x11\x02" + bytes(snappy)
+
+
 class TestWlfWebExtractor(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -208,6 +229,84 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
             self.assertTrue(js_res["ok"], msg=js_res)
             self.assertEqual(js_res["sourceKind"], "gzip-json")
             self.assertEqual(js_res["digest"], py_digest)
+
+    def test_parity_snappy_wlfjson_cups_and_new_tactical_flags(self) -> None:
+        sample = make_sample_save()
+        career = sample["career"]
+        career["schemaVersion"] = 63
+        career["teams"].append({"id": "t3", "name": "Old Opponent FC", "country": "ENG", "leagueId": "lg1"})
+        career["playersMap"]["t3"] = [{"id": "old_opp_1", "name": "Stale Target", "rating": 70}]
+        career["cups"] = [
+            {
+                "id": "eng_lcup",
+                "fixtures": [
+                    {
+                        "id": "cup_m1",
+                        "leagueId": "cup_eng_lcup",
+                        "cupStage": "ROUND_1",
+                        "date": "2026-10-12",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t3",
+                        "played": True,
+                        "homeScore": 0,
+                        "awayScore": 3,
+                        "xg": [111, 103],
+                        "shapes": {"home": "3-4-1-2", "away": "4-2-3-1"},
+                        "homeStats": {"possession": 58, "shots": 12, "shotsOnTarget": 4, "corners": 9},
+                        "awayStats": {"possession": 42, "shots": 11, "shotsOnTarget": 4, "corners": 1},
+                        "paper": {"half": [[0, 5, 2, 346], [0, 2, 1, 201]]},
+                        "events": [{"minute": 62, "type": "GOAL", "teamId": "t3"}],
+                        "playerRatings": {"p1": 5.7, "p10": 6.8},
+                        "manOfMatch": "old_opp_1",
+                    },
+                    {
+                        "id": "cup_m2",
+                        "leagueId": "cup_eng_lcup",
+                        "cupStage": "ROUND_2",
+                        "date": "2026-10-18",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t2",
+                        "played": False,
+                    },
+                ],
+            }
+        ]
+        career["teams"][0]["styleFit"] = {"style": "PRESS", "fit": 0.225, "planBStyle": "POSSESSION", "planBFit": 0.88}
+        career["playersMap"]["t1"][4]["morale"] = 45
+        career["tactics"]["slots"][0] = {"role": "GK", "width": 0.5, "depth": 0.02}
+        career["tactics"]["slots"][7] = {"role": "LW", "width": 0.14, "depth": 0.40}
+        career["tactics"]["outSlots"] = [dict(s) for s in career["tactics"]["slots"]]
+        career["tactics"]["outSlots"][7] = {"role": "RW", "width": 0.86, "depth": 0.40}
+        career["tactics"]["captainId"] = "p14"
+        career["tactics"]["opposition"] = {"old_opp_1": {"mark": "TIGHT"}}
+
+        blob_bytes = _make_snappy_wlfjson_blob(career)
+        with tempfile.TemporaryDirectory() as tmp:
+            blob_path = Path(tmp) / "da2"
+            blob_path.write_bytes(blob_bytes)
+            mtime_sec = 1760529600
+            os.utime(blob_path, (mtime_sec, mtime_sec))
+
+            py_digest = extract_wlf.extract_digest(blob_path, include_spoilers=False)
+            js_res = self._run_js_extract(
+                blob_bytes,
+                decode_options={"lastModified": mtime_sec * 1000},
+                extract_options={"includeSpoilers": False, "savePath": str(blob_path)},
+            )
+            self.assertTrue(js_res["ok"], msg=js_res)
+            self.assertEqual(js_res["sourceKind"], "indexeddb-live")
+            self.assertEqual(js_res["digest"], py_digest)
+
+        # Incremental careerBook delta blobs are rejected cleanly instead of crashing
+        delta_blob = _make_snappy_wlfjson_blob({
+            "careerBook": "book:1",
+            "userTeamId": "t1",
+            "teams": ["t1", "t2"],
+            "careerDelta": {"teams": {}},
+        })
+        delta_res = self._run_js_extract(delta_blob)
+        self.assertFalse(delta_res["ok"])
+        self.assertIn("careerBook", delta_res["error"])
 
     def test_digest_json_passthrough_and_default_browser_source(self) -> None:
         sample = make_sample_save()

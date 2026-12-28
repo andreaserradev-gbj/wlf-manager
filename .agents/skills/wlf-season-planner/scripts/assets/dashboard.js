@@ -391,7 +391,7 @@
         GK: [50, 88],
         LB: [14, 70], LWB: [13, 62], CB: [50, 70], RB: [86, 70], RWB: [87, 62],
         DM: [50, 57], LM: [15, 45], CM: [50, 52], RM: [85, 45],
-        CAM: [50, 35], LW: [16, 29], RW: [84, 29], ST: [50, 12],
+        AM: [50, 35], AMC: [50, 35], CAM: [50, 35], LW: [16, 29], RW: [84, 29], ST: [50, 12],
       };
       const slotCounts = {};
       lineup.forEach((p) => { const s = p.slot || "CM"; slotCounts[s] = (slotCounts[s] || 0) + 1; });
@@ -577,10 +577,19 @@
           <tbody>
             ${recent.slice(0, 8).map((r) => {
               const cls = r.result === "W" ? "t-good" : (r.result === "D" ? "t-amber" : "t-red");
-              return `<tr>
+              const cupLabel = r.competitionType === "cup" ? ` <span class="t-muted" style="font-size:11px">(Cup)</span>` : "";
+              const tipParts = [];
+              if (r.shapes && (r.shapes.us || r.shapes.opp)) tipParts.push(`Shapes ${r.shapes.us || "?"} vs ${r.shapes.opp || "?"}`);
+              if (r.stats) tipParts.push(`Poss ${r.stats.possession ?? "?"}% · Shots ${r.stats.shots ?? "?"} (${r.stats.shotsOnTarget ?? "?"}) vs ${r.stats.oppShots ?? "?"} (${r.stats.oppShotsOnTarget ?? "?"})`);
+              if (r.firstHalf) tipParts.push(`HT ${r.firstHalf.score} (xG ${r.firstHalf.xG})`);
+              if (r.userRatings && r.userRatings.best && r.userRatings.worst) {
+                tipParts.push(`Best ${r.userRatings.best.name} ${r.userRatings.best.rating} · Worst ${r.userRatings.worst.name} ${r.userRatings.worst.rating}`);
+              }
+              const rowTip = tipParts.length ? ` title="${esc(tipParts.join(" · "))}"` : "";
+              return `<tr${rowTip}>
                 <td>${esc(r.date)}</td>
                 <td>${r.home ? "H" : "A"}</td>
-                <td><strong>${esc(r.opponent)}</strong></td>
+                <td><strong>${esc(r.opponent)}</strong>${cupLabel}</td>
                 <td class="${cls}"><strong>${esc(r.result)} ${esc(r.score)}</strong></td>
                 <td>${esc(r.xG || "—")}</td>
                 <td>${esc(r.manOfMatch || "—")}</td>
@@ -594,7 +603,7 @@
         <li>
           <span class="fixture-date">${esc(u.date)}</span>
           <span class="fixture-ha">${u.home ? "Home" : "Away"}</span>
-          <span>vs <strong>${esc(u.opponent)}</strong></span>
+          <span>${u.competitionType === "cup" ? "Cup vs " : "vs "}<strong>${esc(u.opponent)}</strong></span>
         </li>
       `);
       const frItems = friendlies.slice(0, 5).map((f) => {

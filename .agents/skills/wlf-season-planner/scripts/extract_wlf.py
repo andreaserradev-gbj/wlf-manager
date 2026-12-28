@@ -121,8 +121,95 @@ def candidate_wlf_roots(platform_name: str | None = None) -> list[Path]:
     return roots
 
 
+def _snappy_decompress(src: bytes) -> bytes:
+    """Pure-stdlib raw Snappy decompressor for Chromium IndexedDB value blobs."""
+    n = len(src)
+    if n == 0:
+        raise ValueError("Empty Snappy payload")
+    i = 0
+    uncompressed_len = 0
+    shift = 0
+    while True:
+        if i >= n or shift > 35:
+            raise ValueError("Corrupted Snappy varint header")
+        byte = src[i]
+        i += 1
+        uncompressed_len |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            break
+        shift += 7
+
+    out = bytearray()
+    while i < n:
+        tag = src[i]
+        i += 1
+        tag_type = tag & 0x03
+        if tag_type == 0:
+            lit_len = tag >> 2
+            if lit_len < 60:
+                length = lit_len + 1
+            else:
+                nb = lit_len - 59
+                if i + nb > n:
+                    raise ValueError("Truncated Snappy literal length")
+                length = int.from_bytes(src[i : i + nb], "little") + 1
+                i += nb
+            if i + length > n:
+                raise ValueError("Truncated Snappy literal bytes")
+            out.extend(src[i : i + length])
+            i += length
+        else:
+            if tag_type == 1:
+                if i >= n:
+                    raise ValueError("Truncated Snappy copy-1 offset")
+                length = ((tag >> 2) & 0x07) + 4
+                offset = ((tag & 0xE0) << 3) | src[i]
+                i += 1
+            elif tag_type == 2:
+                if i + 2 > n:
+                    raise ValueError("Truncated Snappy copy-2 offset")
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(src[i : i + 2], "little")
+                i += 2
+            else:
+                if i + 4 > n:
+                    raise ValueError("Truncated Snappy copy-4 offset")
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(src[i : i + 4], "little")
+                i += 4
+            if offset <= 0 or offset > len(out):
+                raise ValueError("Invalid Snappy back-reference offset")
+            start = len(out) - offset
+            if length <= offset:
+                out.extend(out[start : start + length])
+            else:
+                for k in range(length):
+                    out.append(out[start + k])
+        if len(out) > uncompressed_len:
+            raise ValueError("Snappy output exceeded declared length")
+
+    if len(out) != uncompressed_len:
+        raise ValueError(f"Snappy length mismatch ({len(out)} != {uncompressed_len})")
+    return bytes(out)
+
+
+def _read_leb128(buf: bytes, pos: int) -> tuple[int, int]:
+    shift = 0
+    length = 0
+    while True:
+        if pos >= len(buf) or shift > 35:
+            raise ValueError("Corrupted varint length header")
+        byte = buf[pos]
+        pos += 1
+        length |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            break
+        shift += 7
+    return length, pos
+
+
 def find_newest_indexeddb_blob(wlf_root: Path) -> Path | None:
-    """Locate the newest large wlfRawDeflateUtf8 career blob inside Electron IndexedDB."""
+    """Locate the newest large standalone career blob inside Electron IndexedDB (skipping careerBook delta checkpoints)."""
     blob_dir = wlf_root / "IndexedDB/wlf_game_0.indexeddb.blob/1"
     if not blob_dir.is_dir():
         return None
@@ -135,8 +222,10 @@ def find_newest_indexeddb_blob(wlf_root: Path) -> Path | None:
             if st.st_size < 1_000_000:
                 continue
             with path.open("rb") as fh:
-                head = fh.read(64)
-            if b"wlfRawDeflateUtf8" in head:
+                head = fh.read(256)
+            if b"careerBook" in head:
+                continue
+            if b"wlfRawDeflateUtf8" in head or b"wlfJson" in head:
                 candidates.append((st.st_mtime, path))
         except OSError:
             continue
@@ -156,18 +245,25 @@ def find_save_candidates(explicit: str | None, platform_name: str | None = None)
         return [SaveSpec(path=path, source_kind=kind, explicit=True)]
 
     found: list[tuple[float, SaveSpec]] = []
+    seen_resolved: set[Path] = set()
     roots = candidate_wlf_roots(platform_name=platform_name)
     for root in roots:
         cloud = root / "cloud/career.wlf"
         if cloud.is_file():
             try:
-                found.append((cloud.stat().st_mtime, SaveSpec(path=cloud, source_kind="cloud")))
+                resolved = cloud.resolve()
+                if resolved not in seen_resolved:
+                    seen_resolved.add(resolved)
+                    found.append((cloud.stat().st_mtime, SaveSpec(path=cloud, source_kind="cloud")))
             except OSError:
                 pass
         blob = find_newest_indexeddb_blob(root)
         if blob is not None:
             try:
-                found.append((blob.stat().st_mtime, SaveSpec(path=blob, source_kind="indexeddb-live")))
+                resolved = blob.resolve()
+                if resolved not in seen_resolved:
+                    seen_resolved.add(resolved)
+                    found.append((blob.stat().st_mtime, SaveSpec(path=blob, source_kind="indexeddb-live")))
             except OSError:
                 pass
 
@@ -183,43 +279,28 @@ def find_save_candidates(explicit: str | None, platform_name: str | None = None)
     )
 
 
-def _decode_single_save(spec: SaveSpec) -> tuple[dict[str, Any], SaveSpec]:
-    """Decode one save file (gzip .wlf, live IndexedDB raw-deflate blob, or plain JSON)."""
-    path = spec.path
-    if spec.source_kind == "cloud" and path.suffix == ".wlf":
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            return json.load(fh), spec
+def _is_standalone_career(career: Any) -> bool:
+    if not isinstance(career, dict) or not career.get("userTeamId"):
+        return False
+    teams = career.get("teams")
+    if isinstance(teams, list) and teams and not isinstance(teams[0], dict):
+        return False
+    return True
 
-    buf = path.read_bytes()
-    marker = b"\x22\x04data\x42"
-    idx = buf.find(marker)
-    if idx == -1:
-        if buf[:2] == b"\x1f\x8b":
-            parsed = json.loads(gzip.decompress(buf).decode("utf-8"))
-            return parsed, SaveSpec(path=path, source_kind="cloud", explicit=spec.explicit)
-        try:
-            parsed = json.loads(buf.decode("utf-8"))
-            if isinstance(parsed, dict) and "career" in parsed:
-                return parsed, SaveSpec(path=path, source_kind="json", explicit=spec.explicit)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            pass
-        raise ValueError(f"Unrecognized IndexedDB blob format: {path}")
 
-    pos = idx + len(marker)
-    shift = 0
-    length = 0
-    while True:
-        byte = buf[pos]
-        pos += 1
-        length |= (byte & 0x7F) << shift
-        if not (byte & 0x80):
-            break
-        shift += 7
-    raw = zlib.decompress(buf[pos : pos + length], -15)
-    payload = json.loads(raw)
+def _wrap_indexeddb_payload(payload: Any, path: Path, explicit: bool) -> tuple[dict[str, Any], SaveSpec]:
     if isinstance(payload, dict) and "career" in payload and "format" in payload:
-        return payload, SaveSpec(path=path, source_kind="gzip-json", explicit=spec.explicit)
-
+        if not _is_standalone_career(payload.get("career")):
+            raise ValueError(
+                f"IndexedDB blob is an incremental careerBook delta, not a standalone save: {path}"
+            )
+        return payload, SaveSpec(path=path, source_kind="gzip-json", explicit=explicit)
+    if not _is_standalone_career(payload):
+        if isinstance(payload, dict) and ("careerBook" in payload or "careerDelta" in payload):
+            raise ValueError(
+                f"IndexedDB blob is an incremental careerBook delta, not a standalone save (use cloud/career.wlf): {path}"
+            )
+        raise ValueError(f"Decoded IndexedDB blob is not a WLF career save: {path}")
     mtime_iso = datetime.datetime.fromtimestamp(
         path.stat().st_mtime, tz=datetime.timezone.utc
     ).isoformat()
@@ -231,8 +312,63 @@ def _decode_single_save(spec: SaveSpec) -> tuple[dict[str, Any], SaveSpec]:
             "schema": payload.get("schemaVersion"),
             "career": payload,
         },
-        SaveSpec(path=path, source_kind="indexeddb-live", explicit=spec.explicit),
+        SaveSpec(path=path, source_kind="indexeddb-live", explicit=explicit),
     )
+
+
+def _decode_single_save(spec: SaveSpec) -> tuple[dict[str, Any], SaveSpec]:
+    """Decode one save file (gzip .wlf, live IndexedDB raw-deflate or Snappy wlfJson blob, or plain JSON)."""
+    path = spec.path
+    if spec.source_kind == "cloud" and path.suffix == ".wlf":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh), spec
+
+    buf = path.read_bytes()
+    # Unwrap Chromium IndexedDB Snappy compression (\xff\x11\x02) when present
+    if len(buf) > 3 and buf[:3] == b"\xff\x11\x02":
+        buf = _snappy_decompress(buf[3:])
+
+    # 1. Live IndexedDB wlfRawDeflateUtf8 marker (\x22\x04data\x42 + LEB128 length)
+    deflate_marker = b"\x22\x04data\x42"
+    idx = buf.find(deflate_marker)
+    if idx != -1:
+        length, pos = _read_leb128(buf, idx + len(deflate_marker))
+        if length <= 0 or pos + length > len(buf):
+            raise ValueError(f"Corrupted IndexedDB deflate length in {path}")
+        raw = zlib.decompress(buf[pos : pos + length], -15)
+        return _wrap_indexeddb_payload(json.loads(raw), path, spec.explicit)
+
+    # 2. Live IndexedDB wlfJson V8 string (\x22\x07wlfJson + 0x22/0x63 + LEB128 byte length)
+    wlf_json_marker = b"\x22\x07wlfJson"
+    j_idx = buf.find(wlf_json_marker)
+    if j_idx != -1 and j_idx + len(wlf_json_marker) < len(buf):
+        tag_pos = j_idx + len(wlf_json_marker)
+        str_tag = buf[tag_pos]
+        if str_tag in (0x22, 0x63):
+            length, pos = _read_leb128(buf, tag_pos + 1)
+            if length <= 0 or pos + length > len(buf):
+                raise ValueError(f"Corrupted IndexedDB wlfJson length in {path}")
+            raw_slice = buf[pos : pos + length]
+            if str_tag == 0x63:
+                text = raw_slice.decode("utf-16-le")
+            else:
+                try:
+                    text = raw_slice.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = raw_slice.decode("latin-1")
+            return _wrap_indexeddb_payload(json.loads(text), path, spec.explicit)
+
+    # 3. Standard gzipped .wlf or plain JSON save
+    if buf[:2] == b"\x1f\x8b":
+        parsed = json.loads(gzip.decompress(buf).decode("utf-8"))
+        return parsed, SaveSpec(path=path, source_kind="cloud", explicit=spec.explicit)
+    try:
+        parsed = json.loads(buf.decode("utf-8"))
+        if isinstance(parsed, dict) and "career" in parsed:
+            return parsed, SaveSpec(path=path, source_kind="json", explicit=spec.explicit)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    raise ValueError(f"Unrecognized IndexedDB blob format: {path}")
 
 
 def load_career_root(candidates: list[SaveSpec]) -> tuple[dict[str, Any], SaveSpec]:
@@ -449,6 +585,132 @@ def _parse_fixture_score_xg(fx: dict[str, Any]) -> tuple[int, int, float | None,
     return home_score, away_score, None, None
 
 
+def _build_recent_result_row(
+    fx: dict[str, Any],
+    user_team_id: str,
+    is_home: bool,
+    opp_id: str | None,
+    teams_by_id: dict[str, dict[str, Any]],
+    all_player_names: dict[str, str],
+    user_player_ids: set[str],
+    competition_type: str,
+) -> dict[str, Any]:
+    home_score, away_score, home_xg, away_xg = _parse_fixture_score_xg(fx)
+    gf, ga = (home_score, away_score) if is_home else (away_score, home_score)
+    xg_for, xg_ag = (home_xg, away_xg) if is_home else (away_xg, home_xg)
+    result = "W" if gf > ga else ("D" if gf == ga else "L")
+
+    shapes_raw = _safe_dict(fx, "shapes")
+    shapes = None
+    if shapes_raw.get("home") or shapes_raw.get("away"):
+        shapes = {
+            "us": shapes_raw.get("home") if is_home else shapes_raw.get("away"),
+            "opp": shapes_raw.get("away") if is_home else shapes_raw.get("home"),
+        }
+
+    home_stats = _safe_dict(fx, "homeStats")
+    away_stats = _safe_dict(fx, "awayStats")
+    stats = None
+    if home_stats and away_stats:
+        us_s = home_stats if is_home else away_stats
+        opp_s = away_stats if is_home else home_stats
+        stats = {
+            "possession": us_s.get("possession"),
+            "shots": us_s.get("shots"),
+            "shotsOnTarget": us_s.get("shotsOnTarget"),
+            "corners": us_s.get("corners"),
+            "oppShots": opp_s.get("shots"),
+            "oppShotsOnTarget": opp_s.get("shotsOnTarget"),
+            "oppCorners": opp_s.get("corners"),
+        }
+
+    first_half = None
+    paper_half = _safe_dict(fx, "paper").get("half")
+    if (
+        isinstance(paper_half, list)
+        and len(paper_half) >= 2
+        and isinstance(paper_half[0], list)
+        and isinstance(paper_half[1], list)
+        and len(paper_half[0]) >= 4
+        and len(paper_half[1]) >= 4
+    ):
+        us_h = paper_half[0] if is_home else paper_half[1]
+        opp_h = paper_half[1] if is_home else paper_half[0]
+        first_half = {
+            "score": f"{us_h[0]}-{opp_h[0]}",
+            "shots": f"{us_h[1]}-{opp_h[1]}",
+            "xG": f"{round(us_h[3] / 1000.0, 2)}-{round(opp_h[3] / 1000.0, 2)}",
+        }
+
+    goal_minutes: list[str] | None = None
+    events = fx.get("events")
+    if isinstance(events, list):
+        g_list: list[str] = []
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") in ("GOAL", "PENALTY_GOAL", "OWN_GOAL"):
+                side_lbl = "us" if ev.get("teamId") == user_team_id else "opp"
+                g_list.append(f"{ev.get('minute')}' {side_lbl}")
+        goal_minutes = g_list
+
+    user_ratings = None
+    ratings_map = _safe_dict(fx, "playerRatings")
+    if ratings_map:
+        mine = [
+            (float(val), all_player_names.get(pid, pid))
+            for pid, val in ratings_map.items()
+            if pid in user_player_ids and isinstance(val, (int, float))
+        ]
+        if mine:
+            mine.sort(key=lambda item: (-item[0], item[1]))
+            best_r, best_n = mine[0]
+            worst_r, worst_n = sorted(mine, key=lambda item: (item[0], item[1]))[0]
+            user_ratings = {
+                "best": {"name": best_n, "rating": round(best_r, 1)},
+                "worst": {"name": worst_n, "rating": round(worst_r, 1)},
+            }
+
+    return {
+        "date": fx.get("date"),
+        "matchday": fx.get("matchday"),
+        "leagueId": fx.get("leagueId"),
+        "competitionType": competition_type,
+        "cupStage": fx.get("cupStage") if competition_type == "cup" else None,
+        "home": is_home,
+        "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
+        "score": f"{gf}-{ga}",
+        "result": result,
+        "xG": f"{xg_for}-{xg_ag}" if xg_for is not None and xg_ag is not None else None,
+        "attendance": fx.get("attendance"),
+        "gate": fx.get("gate"),
+        "manOfMatch": all_player_names.get(fx.get("manOfMatch"), fx.get("manOfMatch")),
+        "shapes": shapes,
+        "stats": stats,
+        "firstHalf": first_half,
+        "goalMinutes": goal_minutes,
+        "userRatings": user_ratings,
+    }
+
+
+def _iter_cup_fixtures(career: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for cup in career.get("cups") or []:
+        if not isinstance(cup, dict):
+            continue
+        for fx in cup.get("fixtures") or []:
+            if not isinstance(fx, dict):
+                continue
+            fx_id = fx.get("id")
+            if isinstance(fx_id, str):
+                if fx_id in seen_ids:
+                    continue
+                seen_ids.add(fx_id)
+            out.append(fx)
+    return out
+
+
 def build_standings_and_fixtures(
     career: dict[str, Any],
     user_team_id: str,
@@ -461,6 +723,11 @@ def build_standings_and_fixtures(
         p["id"]: p.get("name", p["id"])
         for plist in players_map.values()
         for p in plist
+        if isinstance(p, dict) and "id" in p
+    }
+    user_player_ids = {
+        p["id"]
+        for p in players_map.get(user_team_id, [])
         if isinstance(p, dict) and "id" in p
     }
     standings_acc: dict[str, dict[str, Any]] = {}
@@ -514,22 +781,18 @@ def build_standings_and_fixtures(
             is_home = home_id == user_team_id
             opp_id = away_id if is_home else home_id
             if is_played:
-                gf, ga = (home_score, away_score) if is_home else (away_score, home_score)
-                xg_for, xg_ag = (home_xg, away_xg) if is_home else (away_xg, home_xg)
-                result = "W" if gf > ga else ("D" if gf == ga else "L")
-                recent_results.append({
-                    "date": fx.get("date"),
-                    "matchday": fx.get("matchday"),
-                    "leagueId": fx.get("leagueId"),
-                    "home": is_home,
-                    "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
-                    "score": f"{gf}-{ga}",
-                    "result": result,
-                    "xG": f"{xg_for}-{xg_ag}" if xg_for is not None and xg_ag is not None else None,
-                    "attendance": fx.get("attendance"),
-                    "gate": fx.get("gate"),
-                    "manOfMatch": all_player_names.get(fx.get("manOfMatch"), fx.get("manOfMatch")),
-                })
+                recent_results.append(
+                    _build_recent_result_row(
+                        fx,
+                        user_team_id,
+                        is_home,
+                        opp_id,
+                        teams_by_id,
+                        all_player_names,
+                        user_player_ids,
+                        "league",
+                    )
+                )
             elif (fx.get("date") or "") >= calendar_date:
                 upcoming.append({
                     "date": fx.get("date"),
@@ -537,11 +800,47 @@ def build_standings_and_fixtures(
                     "round": fx.get("round"),
                     "home": is_home,
                     "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
+                    "opponentId": opp_id,
                     "leagueId": fx.get("leagueId"),
+                    "competitionType": "league",
+                    "cupStage": None,
                 })
 
-    upcoming.sort(key=lambda x: x.get("date") or "")
-    recent_results.sort(key=lambda x: x.get("date") or "", reverse=True)
+    for fx in _iter_cup_fixtures(career):
+        home_id = fx.get("homeTeamId") or fx.get("homeId")
+        away_id = fx.get("awayTeamId") or fx.get("awayId")
+        if home_id != user_team_id and away_id != user_team_id:
+            continue
+        is_home = home_id == user_team_id
+        opp_id = away_id if is_home else home_id
+        if fx.get("played") is True:
+            recent_results.append(
+                _build_recent_result_row(
+                    fx,
+                    user_team_id,
+                    is_home,
+                    opp_id,
+                    teams_by_id,
+                    all_player_names,
+                    user_player_ids,
+                    "cup",
+                )
+            )
+        elif (fx.get("date") or "") >= calendar_date:
+            upcoming.append({
+                "date": fx.get("date"),
+                "matchday": fx.get("matchday"),
+                "round": fx.get("round"),
+                "home": is_home,
+                "opponent": teams_by_id.get(opp_id, {}).get("name", opp_id),
+                "opponentId": opp_id,
+                "leagueId": fx.get("leagueId"),
+                "competitionType": "cup",
+                "cupStage": fx.get("cupStage"),
+            })
+
+    upcoming.sort(key=lambda x: (x.get("date") or "", x.get("competitionType") or "", x.get("opponent") or ""))
+    recent_results.sort(key=lambda x: (x.get("date") or "", x.get("competitionType") or ""), reverse=True)
 
     standings_rows = list(standings_acc.values())
     standings_rows.sort(key=lambda s: (-s["PTS"], -(s["GF"] - s["GA"]), -s["GF"], s["team"]))
@@ -561,29 +860,54 @@ def build_standings_and_fixtures(
     return league_standings, recent_results[:10], upcoming[:6]
 
 
+def _resolve_slot_coords(slot_obj: dict[str, Any]) -> tuple[float | None, float | None]:
+    raw_x = slot_obj.get("x")
+    raw_y = slot_obj.get("y")
+    if isinstance(raw_x, (int, float)) and isinstance(raw_y, (int, float)):
+        return raw_x, raw_y
+    width = slot_obj.get("width")
+    depth = slot_obj.get("depth")
+    if isinstance(width, (int, float)) and isinstance(depth, (int, float)):
+        # Schema 63 stores width (0..1 left-to-right) and depth (0..1 GK-to-ST);
+        # invert depth into top-down pitch coordinates matching dashboard.js.
+        mapped_y = round(max(0.11, min(0.88, 0.90 - depth * 1.1)), 4)
+        return round(width, 4), mapped_y
+    return raw_x, raw_y
+
+
 def analyze_tactics(
-    career: dict[str, Any], team: dict[str, Any], squad_raw: list[dict[str, Any]]
+    career: dict[str, Any],
+    team: dict[str, Any],
+    squad_raw: list[dict[str, Any]],
+    teams_by_id: dict[str, dict[str, Any]] | None = None,
+    players_map: dict[str, list[dict[str, Any]]] | None = None,
+    next_opponent_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     tactics = _safe_dict(career, "tactics")
     pid_to_player = {p["id"]: p for p in squad_raw}
     pid_to_name = {p["id"]: p["name"] for p in squad_raw}
     slots = tactics.get("slots") or []
+    out_slots = tactics.get("outSlots") or []
     slot_roles = tactics.get("slotRoles") or []
+    lineup_ids = tactics.get("lineup") or []
+    bench_ids = tactics.get("bench") or []
 
     lineup_summary: list[dict[str, Any]] = []
     tactical_flags: list[str] = []
     structured_actions: list[dict[str, str]] = []
 
-    for i, pid in enumerate(tactics.get("lineup") or []):
+    for i, pid in enumerate(lineup_ids):
         slot_obj = slots[i] if i < len(slots) and isinstance(slots[i], dict) else {}
+        out_slot_obj = out_slots[i] if i < len(out_slots) and isinstance(out_slots[i], dict) else {}
         slot_pos = slot_obj.get("role")
         slot_inst = slot_roles[i] if i < len(slot_roles) else None
+        slot_x, slot_y = _resolve_slot_coords(slot_obj)
         player = pid_to_player.get(pid)
         row_info: dict[str, Any] = {
             "slot": slot_pos,
             "slotInstruction": slot_inst,
-            "slotX": slot_obj.get("x"),
-            "slotY": slot_obj.get("y"),
+            "slotX": slot_x,
+            "slotY": slot_y,
             "playerId": pid,
             "playerName": player.get("name") if player else pid,
         }
@@ -625,6 +949,38 @@ def analyze_tactics(
                     "title": msg,
                     "desc": "Rotate this starter or schedule a recovery session before the next fixture.",
                 })
+            morale_val = round(player.get("morale") or 0) if player.get("morale") is not None else None
+            if _is_unhappy_or_listed(player) or (morale_val is not None and morale_val < 55):
+                mor_txt = f"morale {morale_val}" if morale_val is not None else "unhappy/listed"
+                msg = f"Unhappy Starter: {player['name']} in XI ({mor_txt})"
+                tactical_flags.append(msg)
+                structured_actions.append({
+                    "id": f"tac:unhappy:{slugify(player['name'])}",
+                    "tag": "Tactics",
+                    "severity": "warn",
+                    "title": msg,
+                    "desc": "Consider rotating an unhappy/low-morale starter until morale recovers or a sale is completed.",
+                })
+            # Check crossed flanks between in-possession slots and outSlots
+            w_in = slot_obj.get("width") if isinstance(slot_obj.get("width"), (int, float)) else slot_obj.get("x")
+            w_out = out_slot_obj.get("width") if isinstance(out_slot_obj.get("width"), (int, float)) else out_slot_obj.get("x")
+            if (
+                isinstance(w_in, (int, float))
+                and isinstance(w_out, (int, float))
+                and abs(w_in - 0.5) >= 0.2
+                and abs(w_out - 0.5) >= 0.2
+                and (w_in - 0.5) * (w_out - 0.5) < 0
+            ):
+                out_pos = out_slot_obj.get("role") or "opposite flank"
+                msg = f"Crossed Flanks: {player['name']} shifts {slot_pos} -> {out_pos} out of possession"
+                tactical_flags.append(msg)
+                structured_actions.append({
+                    "id": f"tac:crossed:{slugify(player['name'])}",
+                    "tag": "Tactics",
+                    "severity": "warn",
+                    "title": msg,
+                    "desc": "Align in-possession and out-of-possession wide slots so players do not swap flanks on transitions.",
+                })
             if slot_inst and slot_pos in ("LW", "RW"):
                 foot = player.get("foot")
                 weak_foot = player.get("weakFoot") or 0
@@ -652,6 +1008,80 @@ def analyze_tactics(
                         })
         lineup_summary.append(row_info)
 
+    # Low style fit / off-style tactical identity check
+    style_fit = _safe_dict(team, "styleFit")
+    fit_val = style_fit.get("fit")
+    if isinstance(fit_val, (int, float)) and fit_val < 0.5:
+        fit_pct = round(fit_val * 100)
+        plan_b_style = style_fit.get("planBStyle")
+        plan_b_fit = style_fit.get("planBFit")
+        if plan_b_style and isinstance(plan_b_fit, (int, float)) and plan_b_fit >= fit_val + 0.2:
+            msg = (
+                f"Style Fit Mismatch: {style_fit.get('style')} at {fit_pct}% "
+                f"(Plan B {plan_b_style} is {round(plan_b_fit * 100)}%)"
+            )
+        else:
+            msg = f"Low Style Fit: {style_fit.get('style')} at {fit_pct}%"
+        tactical_flags.append(msg)
+        structured_actions.append({
+            "id": "tac:style-fit",
+            "tag": "Tactics",
+            "severity": "warn",
+            "title": msg,
+            "desc": "Align your team instructions with your primary style or switch primary style to match your higher-fit Plan B.",
+        })
+
+    # Healthy club captain omitted from matchday squad
+    captain_id = tactics.get("captainId")
+    if (
+        captain_id
+        and captain_id in pid_to_player
+        and captain_id not in set(lineup_ids)
+        and captain_id not in set(bench_ids)
+    ):
+        cap = pid_to_player[captain_id]
+        if (cap.get("injuredWeeks") or 0) == 0 and (cap.get("suspendedMatches") or 0) == 0:
+            msg = f"Captain Omitted: {cap['name']} ({cap.get('role')}) is healthy but not in matchday squad"
+            tactical_flags.append(msg)
+            structured_actions.append({
+                "id": f"tac:captain-omitted:{slugify(cap['name'])}",
+                "tag": "Tactics",
+                "severity": "info",
+                "title": msg,
+                "desc": "Include your club captain on the bench/XI or assign captaincy to a regular starter.",
+            })
+
+    # Stale opposition instructions pointing at a different club
+    opp_inst = _safe_dict(tactics, "opposition")
+    if opp_inst and players_map and teams_by_id:
+        pid_to_tid = {
+            p["id"]: tid
+            for tid, plist in players_map.items()
+            for p in plist
+            if isinstance(p, dict) and "id" in p
+        }
+        user_tid = team.get("id")
+        stale_clubs: list[str] = []
+        stale_count = 0
+        for opp_pid in opp_inst.keys():
+            opp_tid = pid_to_tid.get(opp_pid)
+            if opp_tid and opp_tid != user_tid and (not next_opponent_id or opp_tid != next_opponent_id):
+                stale_count += 1
+                cname = teams_by_id.get(opp_tid, {}).get("name", opp_tid)
+                if cname not in stale_clubs:
+                    stale_clubs.append(cname)
+        if stale_count > 0:
+            stale_clubs.sort()
+            msg = f"Stale Opposition Instructions: {stale_count} player(s) targeted at {', '.join(stale_clubs)}"
+            tactical_flags.append(msg)
+            structured_actions.append({
+                "id": "tac:stale-opposition",
+                "tag": "Tactics",
+                "severity": "info",
+                "title": msg,
+                "desc": "Clear old opposition instructions in Tactics -> Opposition before your next match.",
+            })
+
     tactics_digest = {
         "formation": tactics.get("formation"),
         "mentality": tactics.get("mentality"),
@@ -661,12 +1091,12 @@ def analyze_tactics(
         "tempo": tactics.get("tempo"),
         "line": tactics.get("line"),
         "pressing": tactics.get("pressing"),
-        "captain": pid_to_name.get(tactics.get("captainId"), tactics.get("captainId")),
+        "captain": pid_to_name.get(captain_id, captain_id),
         "familiarity": team.get("familiarity"),
         "styleFit": team.get("styleFit"),
         "lineup": lineup_summary,
         "tacticalFlags": tactical_flags,
-        "bench": [pid_to_name.get(pid, pid) for pid in (tactics.get("bench") or [])],
+        "bench": [pid_to_name.get(pid, pid) for pid in bench_ids],
         "plansCount": len(tactics.get("plans") or []),
     }
     return tactics_digest, structured_actions
@@ -1173,7 +1603,15 @@ def extract_digest(
     league_standings, recent_results, upcoming = build_standings_and_fixtures(
         career, user_team_id, team.get("leagueId"), teams_by_id, players_map
     )
-    tactics_digest, tac_actions = analyze_tactics(career, team, squad_raw)
+    next_opponent_id = upcoming[0].get("opponentId") if upcoming else None
+    tactics_digest, tac_actions = analyze_tactics(
+        career,
+        team,
+        squad_raw,
+        teams_by_id=teams_by_id,
+        players_map=players_map,
+        next_opponent_id=next_opponent_id,
+    )
     growth_digest, dev_actions = analyze_growth(career, squad_raw)
     finances_digest, econ_actions = analyze_economy(career, team, total_wages_yearly, inbox_cutoff)
     market_digest, mkt_actions = analyze_market(squad, tactics_digest["lineup"])

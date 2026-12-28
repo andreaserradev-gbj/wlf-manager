@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.4.0 - 2026-12-28 — Cup Fixtures, Match Post-Mortems & Tactical Diagnostics
+
+Brings cup matches, compact match post-mortems, schema-63 tactical pitch coordinates, and five new tactical checks to both the CLI and drag-and-drop web app.
+
+### Added
+
+- **Cup matches in recent results & upcoming fixtures** — Both played and upcoming domestic cup ties now appear alongside league fixtures (tagged with competition and cup stage without affecting league standings).
+- **Compact match post-mortem stats** — Recent results now capture formations (`shapes`), possession/shots/corners (`stats`), halftime splits (`firstHalf`), goal minutes, and best/worst user player ratings (with hover tooltips on the dashboard).
+- **Five new tactical detectors** — Flags crossed in-possession vs out-of-possession flanks (`outSlots`), style-fit mismatches against a stronger Plan B, unhappy/low-morale starters in the XI, healthy club captains omitted from the matchday squad, and stale opposition instructions targeting an older opponent.
+- **Snappy & `wlfJson` IndexedDB decoding** — Pure stdlib/vanilla-JS Snappy decompression and `wlfJson` support for live Electron IndexedDB blobs, while cleanly skipping/rejecting incremental `careerBook` delta checkpoints.
+
+### Fixed
+
+- **Custom tactical pitch coordinates on schema 63 saves** — Maps WLF's `width`/`depth` slot fields (with `x`/`y` fallback) so the tactical pitch plots your actual shape instead of hardcoded defaults, and adds `AM`/`AMC` fallback coordinates.
+- **Duplicate Linux Steam save candidates** — Deduplicates symlinked Steam paths (`~/.local/share/Steam` vs `~/.steam/steam`) during auto-discovery.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `_snappy_decompress`, `_read_leb128`, `_is_standalone_career`, `_iter_cup_fixtures`, `_build_recent_result_row`, and `_resolve_slot_coords` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored every change 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` to display `(Cup)` tags, post-mortem hover tooltips, and `AM`/`AMC` default pitch coordinates.
+- Added unit tests and Node parity tests in `tests/test_mvp.py` and `tests/test_web.py` covering Snappy `wlfJson` blobs, `careerBook` delta rejection, symlink deduplication, cup fixtures, post-mortem fields, schema-63 coordinates, and all five new tactical flags.
+
+</details>
+
 ## v0.3.1 - 2026-12-27 — Smarter Ticket, Skill & Formation Checks
 
 Fixes three false-positive warnings discovered during live career play so your Action Dispatch stays focused on real decisions.

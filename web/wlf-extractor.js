@@ -44,6 +44,7 @@
   ]);
 
   const INDEXEDDB_MARKER = new Uint8Array([0x22, 0x04, 0x64, 0x61, 0x74, 0x61, 0x42]); // \x22\x04data\x42
+  const WLF_JSON_MARKER = new Uint8Array([0x22, 0x07, 0x77, 0x6c, 0x66, 0x4a, 0x73, 0x6f, 0x6e]); // \x22\x07wlfJson
 
   function isPlainObject(val) {
     return val !== null && typeof val === "object" && !Array.isArray(val);
@@ -159,33 +160,164 @@
     return d.toISOString().replace(/\.000Z$/, "+00:00").replace(/Z$/, "+00:00");
   }
 
+  function snappyDecompress(src) {
+    const n = src.length;
+    if (n === 0) throw new Error("Empty Snappy payload.");
+    let i = 0;
+    let uncompressedLen = 0;
+    let shift = 0;
+    while (true) {
+      if (i >= n || shift > 35) throw new Error("Corrupted Snappy varint header.");
+      const byte = src[i++];
+      uncompressedLen |= (byte & 0x7f) << shift;
+      if (!(byte & 0x80)) break;
+      shift += 7;
+    }
+    if (uncompressedLen < 0) throw new Error("Invalid Snappy uncompressed length.");
+    const out = new Uint8Array(uncompressedLen);
+    let outPos = 0;
+    while (i < n) {
+      const tag = src[i++];
+      const tagType = tag & 0x03;
+      if (tagType === 0) {
+        const litLen = tag >> 2;
+        let length;
+        if (litLen < 60) {
+          length = litLen + 1;
+        } else {
+          const nb = litLen - 59;
+          if (i + nb > n) throw new Error("Truncated Snappy literal length.");
+          let extra = 0;
+          for (let b = 0; b < nb; b++) extra += src[i + b] * Math.pow(256, b);
+          length = extra + 1;
+          i += nb;
+        }
+        if (i + length > n || outPos + length > uncompressedLen) {
+          throw new Error("Truncated Snappy literal bytes.");
+        }
+        out.set(src.subarray(i, i + length), outPos);
+        i += length;
+        outPos += length;
+      } else {
+        let length;
+        let offset;
+        if (tagType === 1) {
+          if (i >= n) throw new Error("Truncated Snappy copy-1 offset.");
+          length = ((tag >> 2) & 0x07) + 4;
+          offset = ((tag & 0xe0) << 3) | src[i++];
+        } else if (tagType === 2) {
+          if (i + 2 > n) throw new Error("Truncated Snappy copy-2 offset.");
+          length = (tag >> 2) + 1;
+          offset = src[i] | (src[i + 1] << 8);
+          i += 2;
+        } else {
+          if (i + 4 > n) throw new Error("Truncated Snappy copy-4 offset.");
+          length = (tag >> 2) + 1;
+          offset = (src[i] | (src[i + 1] << 8) | (src[i + 2] << 16) | (src[i + 3] << 24)) >>> 0;
+          i += 4;
+        }
+        if (offset <= 0 || offset > outPos || outPos + length > uncompressedLen) {
+          throw new Error("Invalid Snappy back-reference offset.");
+        }
+        const start = outPos - offset;
+        if (length <= offset) {
+          out.set(out.subarray(start, start + length), outPos);
+          outPos += length;
+        } else {
+          for (let k = 0; k < length; k++) {
+            out[outPos++] = out[start + k];
+          }
+        }
+      }
+    }
+    if (outPos !== uncompressedLen) {
+      throw new Error(`Snappy length mismatch (${outPos} != ${uncompressedLen}).`);
+    }
+    return out;
+  }
+
+  function readLeb128(bytes, startPos) {
+    let pos = startPos;
+    let shift = 0;
+    let length = 0;
+    while (true) {
+      if (pos >= bytes.length || shift > 35) {
+        throw new Error("Corrupted IndexedDB save blob: invalid length header.");
+      }
+      const byte = bytes[pos++];
+      length |= (byte & 0x7f) << shift;
+      if (!(byte & 0x80)) break;
+      shift += 7;
+    }
+    return [length, pos];
+  }
+
+  function isStandaloneCareer(career) {
+    if (!isPlainObject(career) || !career.userTeamId) return false;
+    if (Array.isArray(career.teams) && career.teams.length > 0 && !isPlainObject(career.teams[0])) {
+      return false;
+    }
+    return true;
+  }
+
+  function wrapIndexedDbPayload(payload, opts) {
+    if (isPlainObject(payload) && "career" in payload && "format" in payload) {
+      if (!isStandaloneCareer(payload.career)) {
+        throw new Error(
+          "This IndexedDB blob is an incremental careerBook checkpoint, not a standalone save. Please drop cloud/career.wlf instead."
+        );
+      }
+      return { root: payload, sourceKind: "gzip-json", isDigest: false };
+    }
+    if (!isStandaloneCareer(payload)) {
+      if (isPlainObject(payload) && ("careerBook" in payload || "careerDelta" in payload)) {
+        throw new Error(
+          "This IndexedDB blob is an incremental careerBook checkpoint, not a standalone save. Please drop cloud/career.wlf instead."
+        );
+      }
+      throw new Error("Decompressed IndexedDB blob does not look like a World League Football career save.");
+    }
+    const savedAt =
+      opts.savedAt !== undefined
+        ? opts.savedAt
+        : opts.lastModified != null
+          ? formatUtcIso(opts.lastModified)
+          : formatUtcIso(Date.now());
+    return {
+      root: {
+        format: "wlf-indexeddb-live",
+        savedAt,
+        game: null,
+        schema: getOrNull(payload, "schemaVersion"),
+        career: payload,
+      },
+      sourceKind: "indexeddb-live",
+      isDigest: false,
+    };
+  }
+
   async function decodeSaveBuffer(arrayBuffer, options) {
     const opts = options || {};
-    const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+    let bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
     if (!bytes || bytes.byteLength === 0) {
       throw new Error("The selected file is empty.");
     }
 
     const decoder = new TextDecoder("utf-8", { fatal: true });
 
+    // Unwrap Chromium IndexedDB Snappy compression (\xff\x11\x02) when present
+    if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0x11 && bytes[2] === 0x02) {
+      try {
+        bytes = snappyDecompress(bytes.subarray(3));
+      } catch (err) {
+        throw new Error(`Could not decompress Snappy IndexedDB save blob: ${err.message || err}`);
+      }
+    }
+
     // 1. Check for live Electron IndexedDB raw-deflate blob marker (\x22\x04data\x42 + LEB128 varint)
     const markerIdx = findBytes(bytes, INDEXEDDB_MARKER);
     if (markerIdx !== -1) {
-      let pos = markerIdx + INDEXEDDB_MARKER.length;
-      let shift = 0;
-      let length = 0;
-      while (true) {
-        if (pos >= bytes.length) {
-          throw new Error("Corrupted IndexedDB save blob: truncated length header.");
-        }
-        const byte = bytes[pos++];
-        length |= (byte & 0x7f) << shift;
-        if (!(byte & 0x80)) break;
-        shift += 7;
-        if (shift > 35) {
-          throw new Error("Corrupted IndexedDB save blob: invalid length header.");
-        }
-      }
+      const [length, pos] = readLeb128(bytes, markerIdx + INDEXEDDB_MARKER.length);
       if (length <= 0 || pos + length > bytes.length) {
         throw new Error("Corrupted IndexedDB save blob: compressed payload length out of bounds.");
       }
@@ -196,29 +328,38 @@
       } catch (err) {
         throw new Error(`Could not decompress Electron IndexedDB save blob: ${err.message || err}`);
       }
-      if (isPlainObject(payload) && "career" in payload && "format" in payload) {
-        return { root: payload, sourceKind: "gzip-json", isDigest: false };
+      return wrapIndexedDbPayload(payload, opts);
+    }
+
+    // 2. Check for live Electron IndexedDB wlfJson V8 string (\x22\x07wlfJson + 0x22/0x63 + LEB128 byte length)
+    const wlfJsonIdx = findBytes(bytes, WLF_JSON_MARKER);
+    if (wlfJsonIdx !== -1 && wlfJsonIdx + WLF_JSON_MARKER.length < bytes.length) {
+      const tagPos = wlfJsonIdx + WLF_JSON_MARKER.length;
+      const strTag = bytes[tagPos];
+      if (strTag === 0x22 || strTag === 0x63) {
+        const [length, pos] = readLeb128(bytes, tagPos + 1);
+        if (length <= 0 || pos + length > bytes.length) {
+          throw new Error("Corrupted IndexedDB save blob: wlfJson payload length out of bounds.");
+        }
+        let payload;
+        try {
+          const slice = bytes.subarray(pos, pos + length);
+          let text;
+          if (strTag === 0x63) {
+            text = new TextDecoder("utf-16le").decode(slice);
+          } else {
+            try {
+              text = decoder.decode(slice);
+            } catch (_) {
+              text = new TextDecoder("iso-8859-1").decode(slice);
+            }
+          }
+          payload = JSON.parse(text);
+        } catch (err) {
+          throw new Error(`Could not parse Electron IndexedDB wlfJson blob: ${err.message || err}`);
+        }
+        return wrapIndexedDbPayload(payload, opts);
       }
-      if (!isPlainObject(payload) || !payload.userTeamId) {
-        throw new Error("Decompressed IndexedDB blob does not look like a World League Football career save.");
-      }
-      const savedAt =
-        opts.savedAt !== undefined
-          ? opts.savedAt
-          : opts.lastModified != null
-            ? formatUtcIso(opts.lastModified)
-            : formatUtcIso(Date.now());
-      return {
-        root: {
-          format: "wlf-indexeddb-live",
-          savedAt,
-          game: null,
-          schema: getOrNull(payload, "schemaVersion"),
-          career: payload,
-        },
-        sourceKind: "indexeddb-live",
-        isDigest: false,
-      };
     }
 
     // 2. Check for gzip header (0x1f 0x8b) — standard career.wlf cloud save or gzipped JSON
@@ -523,6 +664,128 @@
       }
     }
 
+    const userPlayerIds = new Set();
+    for (const p of playersMap[userTeamId] || []) {
+      if (isPlainObject(p) && Object.prototype.hasOwnProperty.call(p, "id")) {
+        userPlayerIds.add(p.id);
+      }
+    }
+
+    function buildRecentResultRow(fx, isHome, oppId, competitionType) {
+      const [homeScore, awayScore, homeXg, awayXg] = parseFixtureScoreXg(fx);
+      const gf = isHome ? homeScore : awayScore;
+      const ga = isHome ? awayScore : homeScore;
+      const xgFor = isHome ? homeXg : awayXg;
+      const xgAg = isHome ? awayXg : homeXg;
+      const result = gf > ga ? "W" : (gf === ga ? "D" : "L");
+      const oppObj = teamsById[oppId] || {};
+      const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
+      const momId = getOrNull(fx, "manOfMatch");
+
+      const shapesRaw = safeDict(fx, "shapes");
+      let shapes = null;
+      if (shapesRaw.home || shapesRaw.away) {
+        shapes = {
+          us: getOrNull(shapesRaw, isHome ? "home" : "away"),
+          opp: getOrNull(shapesRaw, isHome ? "away" : "home"),
+        };
+      }
+
+      const homeStats = safeDict(fx, "homeStats");
+      const awayStats = safeDict(fx, "awayStats");
+      let stats = null;
+      if (!isEmptyObj(homeStats) && !isEmptyObj(awayStats)) {
+        const usS = isHome ? homeStats : awayStats;
+        const oppS = isHome ? awayStats : homeStats;
+        stats = {
+          possession: getOrNull(usS, "possession"),
+          shots: getOrNull(usS, "shots"),
+          shotsOnTarget: getOrNull(usS, "shotsOnTarget"),
+          corners: getOrNull(usS, "corners"),
+          oppShots: getOrNull(oppS, "shots"),
+          oppShotsOnTarget: getOrNull(oppS, "shotsOnTarget"),
+          oppCorners: getOrNull(oppS, "corners"),
+        };
+      }
+
+      let firstHalf = null;
+      const paperHalf = safeDict(fx, "paper").half;
+      if (
+        Array.isArray(paperHalf) &&
+        paperHalf.length >= 2 &&
+        Array.isArray(paperHalf[0]) &&
+        Array.isArray(paperHalf[1]) &&
+        paperHalf[0].length >= 4 &&
+        paperHalf[1].length >= 4
+      ) {
+        const usH = isHome ? paperHalf[0] : paperHalf[1];
+        const oppH = isHome ? paperHalf[1] : paperHalf[0];
+        firstHalf = {
+          score: `${usH[0]}-${oppH[0]}`,
+          shots: `${usH[1]}-${oppH[1]}`,
+          xG: `${pyFloatStr(pyRound(usH[3] / 1000.0, 2))}-${pyFloatStr(pyRound(oppH[3] / 1000.0, 2))}`,
+        };
+      }
+
+      let goalMinutes = null;
+      if (Array.isArray(fx.events)) {
+        goalMinutes = [];
+        for (const ev of fx.events) {
+          if (!isPlainObject(ev)) continue;
+          if (ev.type === "GOAL" || ev.type === "PENALTY_GOAL" || ev.type === "OWN_GOAL") {
+            const sideLbl = ev.teamId === userTeamId ? "us" : "opp";
+            goalMinutes.push(`${ev.minute}' ${sideLbl}`);
+          }
+        }
+      }
+
+      let userRatings = null;
+      const ratingsMap = safeDict(fx, "playerRatings");
+      if (!isEmptyObj(ratingsMap)) {
+        const mine = [];
+        for (const [pid, val] of Object.entries(ratingsMap)) {
+          if (userPlayerIds.has(pid) && isNumber(val)) {
+            mine.push([
+              Number(val),
+              Object.prototype.hasOwnProperty.call(allPlayerNames, pid) ? allPlayerNames[pid] : pid,
+            ]);
+          }
+        }
+        if (mine.length) {
+          const bestSorted = mine.slice().sort((a, b) => (b[0] !== a[0] ? b[0] - a[0] : cmpStr(a[1], b[1])));
+          const worstSorted = mine.slice().sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : cmpStr(a[1], b[1])));
+          userRatings = {
+            best: { name: bestSorted[0][1], rating: pyRound(bestSorted[0][0], 1) },
+            worst: { name: worstSorted[0][1], rating: pyRound(worstSorted[0][0], 1) },
+          };
+        }
+      }
+
+      return {
+        date: getOrNull(fx, "date"),
+        matchday: getOrNull(fx, "matchday"),
+        leagueId: getOrNull(fx, "leagueId"),
+        competitionType,
+        cupStage: competitionType === "cup" ? getOrNull(fx, "cupStage") : null,
+        home: isHome,
+        opponent: oppName,
+        score: `${gf}-${ga}`,
+        result,
+        xG: xgFor != null && xgAg != null ? `${pyFloatStr(xgFor)}-${pyFloatStr(xgAg)}` : null,
+        attendance: getOrNull(fx, "attendance"),
+        gate: getOrNull(fx, "gate"),
+        manOfMatch:
+          momId != null && Object.prototype.hasOwnProperty.call(allPlayerNames, momId)
+            ? allPlayerNames[momId]
+            : momId,
+        shapes,
+        stats,
+        firstHalf,
+        goalMinutes,
+        userRatings,
+      };
+    }
+
     const standingsAcc = {};
     const recentResults = [];
     const upcoming = [];
@@ -579,28 +842,7 @@
         const oppObj = teamsById[oppId] || {};
         const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
         if (isPlayed) {
-          const gf = isHome ? homeScore : awayScore;
-          const ga = isHome ? awayScore : homeScore;
-          const xgFor = isHome ? homeXg : awayXg;
-          const xgAg = isHome ? awayXg : homeXg;
-          const result = gf > ga ? "W" : (gf === ga ? "D" : "L");
-          const momId = getOrNull(fx, "manOfMatch");
-          recentResults.push({
-            date: getOrNull(fx, "date"),
-            matchday: getOrNull(fx, "matchday"),
-            leagueId: getOrNull(fx, "leagueId"),
-            home: isHome,
-            opponent: oppName,
-            score: `${gf}-${ga}`,
-            result,
-            xG: xgFor != null && xgAg != null ? `${pyFloatStr(xgFor)}-${pyFloatStr(xgAg)}` : null,
-            attendance: getOrNull(fx, "attendance"),
-            gate: getOrNull(fx, "gate"),
-            manOfMatch:
-              momId != null && Object.prototype.hasOwnProperty.call(allPlayerNames, momId)
-                ? allPlayerNames[momId]
-                : momId,
-          });
+          recentResults.push(buildRecentResultRow(fx, isHome, oppId, "league"));
         } else if ((fx.date || "") >= calendarDate) {
           upcoming.push({
             date: getOrNull(fx, "date"),
@@ -608,14 +850,61 @@
             round: getOrNull(fx, "round"),
             home: isHome,
             opponent: oppName,
+            opponentId: oppId,
             leagueId: getOrNull(fx, "leagueId"),
+            competitionType: "league",
+            cupStage: null,
           });
         }
       }
     }
 
-    upcoming.sort((a, b) => cmpStr(a.date || "", b.date || ""));
-    recentResults.sort((a, b) => cmpStr(b.date || "", a.date || ""));
+    const seenCupFxIds = new Set();
+    for (const cup of career.cups || []) {
+      if (!isPlainObject(cup)) continue;
+      for (const fx of cup.fixtures || []) {
+        if (!isPlainObject(fx)) continue;
+        if (typeof fx.id === "string") {
+          if (seenCupFxIds.has(fx.id)) continue;
+          seenCupFxIds.add(fx.id);
+        }
+        const homeId = fx.homeTeamId || fx.homeId;
+        const awayId = fx.awayTeamId || fx.awayId;
+        if (homeId !== userTeamId && awayId !== userTeamId) continue;
+        const isHome = homeId === userTeamId;
+        const oppId = isHome ? awayId : homeId;
+        const oppObj = teamsById[oppId] || {};
+        const oppName = oppObj.name !== undefined ? oppObj.name : oppId;
+        if (fx.played === true) {
+          recentResults.push(buildRecentResultRow(fx, isHome, oppId, "cup"));
+        } else if ((fx.date || "") >= calendarDate) {
+          upcoming.push({
+            date: getOrNull(fx, "date"),
+            matchday: getOrNull(fx, "matchday"),
+            round: getOrNull(fx, "round"),
+            home: isHome,
+            opponent: oppName,
+            opponentId: oppId,
+            leagueId: getOrNull(fx, "leagueId"),
+            competitionType: "cup",
+            cupStage: getOrNull(fx, "cupStage"),
+          });
+        }
+      }
+    }
+
+    upcoming.sort((a, b) => {
+      const c1 = cmpStr(a.date || "", b.date || "");
+      if (c1 !== 0) return c1;
+      const c2 = cmpStr(a.competitionType || "", b.competitionType || "");
+      if (c2 !== 0) return c2;
+      return cmpStr(a.opponent || "", b.opponent || "");
+    });
+    recentResults.sort((a, b) => {
+      const c1 = cmpStr(b.date || "", a.date || "");
+      if (c1 !== 0) return c1;
+      return cmpStr(b.competitionType || "", a.competitionType || "");
+    });
 
     const standingsRows = Object.values(standingsAcc);
     standingsRows.sort((a, b) => {
@@ -653,7 +942,20 @@
     ];
   }
 
-  function analyzeTactics(career, team, squadRaw) {
+  function resolveSlotCoords(slotObj) {
+    const rawX = getOrNull(slotObj, "x");
+    const rawY = getOrNull(slotObj, "y");
+    if (isNumber(rawX) && isNumber(rawY)) return [rawX, rawY];
+    const width = getOrNull(slotObj, "width");
+    const depth = getOrNull(slotObj, "depth");
+    if (isNumber(width) && isNumber(depth)) {
+      const mappedY = pyRound(Math.max(0.11, Math.min(0.88, 0.90 - depth * 1.1)), 4);
+      return [pyRound(width, 4), mappedY];
+    }
+    return [rawX, rawY];
+  }
+
+  function analyzeTactics(career, team, squadRaw, teamsById, playersMap, nextOpponentId) {
     const tactics = safeDict(career, "tactics");
     const pidToPlayer = {};
     const pidToName = {};
@@ -662,6 +964,7 @@
       pidToName[p.id] = p.name;
     }
     const slots = Array.isArray(tactics.slots) ? tactics.slots : [];
+    const outSlots = Array.isArray(tactics.outSlots) ? tactics.outSlots : [];
     const slotRoles = Array.isArray(tactics.slotRoles) ? tactics.slotRoles : [];
 
     const lineupSummary = [];
@@ -669,17 +972,20 @@
     const structuredActions = [];
 
     const lineup = Array.isArray(tactics.lineup) ? tactics.lineup : [];
+    const bench = Array.isArray(tactics.bench) ? tactics.bench : [];
     for (let i = 0; i < lineup.length; i++) {
       const pid = lineup[i];
       const slotObj = i < slots.length && isPlainObject(slots[i]) ? slots[i] : {};
+      const outSlotObj = i < outSlots.length && isPlainObject(outSlots[i]) ? outSlots[i] : {};
       const slotPos = getOrNull(slotObj, "role");
       const slotInst = i < slotRoles.length ? (slotRoles[i] === undefined ? null : slotRoles[i]) : null;
+      const [slotX, slotY] = resolveSlotCoords(slotObj);
       const player = pidToPlayer[pid];
       const rowInfo = {
         slot: slotPos,
         slotInstruction: slotInst,
-        slotX: getOrNull(slotObj, "x"),
-        slotY: getOrNull(slotObj, "y"),
+        slotX,
+        slotY,
         playerId: pid,
         playerName: player ? getOrNull(player, "name") : pid,
       };
@@ -733,6 +1039,40 @@
             desc: "Rotate this starter or schedule a recovery session before the next fixture.",
           });
         }
+        const rawMorale = getOrNull(player, "morale");
+        const moraleVal = rawMorale != null ? pyRound(rawMorale) : null;
+        if (isUnhappyOrListed(player) || (moraleVal != null && moraleVal < 55)) {
+          const morTxt = moraleVal != null ? `morale ${moraleVal}` : "unhappy/listed";
+          const msg = `Unhappy Starter: ${player.name} in XI (${morTxt})`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:unhappy:${slugify(player.name)}`,
+            tag: "Tactics",
+            severity: "warn",
+            title: msg,
+            desc: "Consider rotating an unhappy/low-morale starter until morale recovers or a sale is completed.",
+          });
+        }
+        const wIn = isNumber(slotObj.width) ? slotObj.width : slotObj.x;
+        const wOut = isNumber(outSlotObj.width) ? outSlotObj.width : outSlotObj.x;
+        if (
+          isNumber(wIn) &&
+          isNumber(wOut) &&
+          Math.abs(wIn - 0.5) >= 0.2 &&
+          Math.abs(wOut - 0.5) >= 0.2 &&
+          (wIn - 0.5) * (wOut - 0.5) < 0
+        ) {
+          const outPos = getOrNull(outSlotObj, "role") || "opposite flank";
+          const msg = `Crossed Flanks: ${player.name} shifts ${slotPos} -> ${outPos} out of possession`;
+          tacticalFlags.push(msg);
+          structuredActions.push({
+            id: `tac:crossed:${slugify(player.name)}`,
+            tag: "Tactics",
+            severity: "warn",
+            title: msg,
+            desc: "Align in-possession and out-of-possession wide slots so players do not swap flanks on transitions.",
+          });
+        }
         if (slotInst && (slotPos === "LW" || slotPos === "RW")) {
           const foot = getOrNull(player, "foot");
           const weakFoot = player.weakFoot || 0;
@@ -767,7 +1107,87 @@
       lineupSummary.push(rowInfo);
     }
 
+    const styleFit = safeDict(team, "styleFit");
+    const fitVal = getOrNull(styleFit, "fit");
+    if (isNumber(fitVal) && fitVal < 0.5) {
+      const fitPct = pyRound(fitVal * 100);
+      const planBStyle = getOrNull(styleFit, "planBStyle");
+      const planBFit = getOrNull(styleFit, "planBFit");
+      let msg;
+      if (planBStyle && isNumber(planBFit) && planBFit >= fitVal + 0.2) {
+        msg = `Style Fit Mismatch: ${getOrNull(styleFit, "style")} at ${fitPct}% (Plan B ${planBStyle} is ${pyRound(planBFit * 100)}%)`;
+      } else {
+        msg = `Low Style Fit: ${getOrNull(styleFit, "style")} at ${fitPct}%`;
+      }
+      tacticalFlags.push(msg);
+      structuredActions.push({
+        id: "tac:style-fit",
+        tag: "Tactics",
+        severity: "warn",
+        title: msg,
+        desc: "Align your team instructions with your primary style or switch primary style to match your higher-fit Plan B.",
+      });
+    }
+
     const captainId = getOrNull(tactics, "captainId");
+    const lineupSet = new Set(lineup);
+    const benchSet = new Set(bench);
+    if (
+      captainId &&
+      Object.prototype.hasOwnProperty.call(pidToPlayer, captainId) &&
+      !lineupSet.has(captainId) &&
+      !benchSet.has(captainId)
+    ) {
+      const cap = pidToPlayer[captainId];
+      if ((cap.injuredWeeks || 0) === 0 && (cap.suspendedMatches || 0) === 0) {
+        const msg = `Captain Omitted: ${cap.name} (${getOrNull(cap, "role")}) is healthy but not in matchday squad`;
+        tacticalFlags.push(msg);
+        structuredActions.push({
+          id: `tac:captain-omitted:${slugify(cap.name)}`,
+          tag: "Tactics",
+          severity: "info",
+          title: msg,
+          desc: "Include your club captain on the bench/XI or assign captaincy to a regular starter.",
+        });
+      }
+    }
+
+    const oppInst = safeDict(tactics, "opposition");
+    if (!isEmptyObj(oppInst) && playersMap && teamsById) {
+      const pidToTid = {};
+      for (const [tid, plist] of Object.entries(playersMap)) {
+        if (!Array.isArray(plist)) continue;
+        for (const p of plist) {
+          if (isPlainObject(p) && Object.prototype.hasOwnProperty.call(p, "id")) {
+            pidToTid[p.id] = tid;
+          }
+        }
+      }
+      const userTid = getOrNull(team, "id");
+      const staleClubs = [];
+      let staleCount = 0;
+      for (const oppPid of Object.keys(oppInst)) {
+        const oppTid = pidToTid[oppPid];
+        if (oppTid && oppTid !== userTid && (!nextOpponentId || oppTid !== nextOpponentId)) {
+          staleCount += 1;
+          const cname = (teamsById[oppTid] && teamsById[oppTid].name !== undefined) ? teamsById[oppTid].name : oppTid;
+          if (!staleClubs.includes(cname)) staleClubs.push(cname);
+        }
+      }
+      if (staleCount > 0) {
+        staleClubs.sort(cmpStr);
+        const msg = `Stale Opposition Instructions: ${staleCount} player(s) targeted at ${staleClubs.join(", ")}`;
+        tacticalFlags.push(msg);
+        structuredActions.push({
+          id: "tac:stale-opposition",
+          tag: "Tactics",
+          severity: "info",
+          title: msg,
+          desc: "Clear old opposition instructions in Tactics -> Opposition before your next match.",
+        });
+      }
+    }
+
     const tacticsDigest = {
       formation: getOrNull(tactics, "formation"),
       mentality: getOrNull(tactics, "mentality"),
@@ -785,7 +1205,7 @@
       styleFit: getOrNull(team, "styleFit"),
       lineup: lineupSummary,
       tacticalFlags,
-      bench: (Array.isArray(tactics.bench) ? tactics.bench : []).map((pid) =>
+      bench: bench.map((pid) =>
         Object.prototype.hasOwnProperty.call(pidToName, pid) ? pidToName[pid] : pid
       ),
       plansCount: (Array.isArray(tactics.plans) ? tactics.plans : []).length,
@@ -1388,7 +1808,15 @@
       teamsById,
       playersMap
     );
-    const [tacticsDigest, tacActions] = analyzeTactics(career, team, squadRaw);
+    const nextOpponentId = upcoming.length ? getOrNull(upcoming[0], "opponentId") : null;
+    const [tacticsDigest, tacActions] = analyzeTactics(
+      career,
+      team,
+      squadRaw,
+      teamsById,
+      playersMap,
+      nextOpponentId
+    );
     const [growthDigest, devActions] = analyzeGrowth(career, squadRaw);
     const [financesDigest, econActions] = analyzeEconomy(
       career,

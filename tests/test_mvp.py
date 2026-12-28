@@ -358,6 +358,155 @@ class TestWlfMvp(unittest.TestCase):
         self.assertNotIn("econ:ticket-price-above-peers", ids_opt)
         self.assertNotIn("econ:ticket-price-high-fill", ids_opt)
 
+    def test_cups_postmortem_schema63_slots_and_new_tactical_flags(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        # Add 3rd club so stale opposition instructions can point to a non-upcoming club
+        career["teams"].append({"id": "t3", "name": "Old Opponent FC", "country": "ENG", "leagueId": "lg1"})
+        career["playersMap"]["t3"] = [{"id": "old_opp_1", "name": "Stale Target", "rating": 70}]
+
+        # Add played + upcoming cup fixtures and match post-mortem details
+        career["cups"] = [
+            {
+                "id": "eng_lcup",
+                "fixtures": [
+                    {
+                        "id": "cup_m1",
+                        "leagueId": "cup_eng_lcup",
+                        "cupStage": "ROUND_1",
+                        "date": "2026-10-12",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t3",
+                        "played": True,
+                        "homeScore": 0,
+                        "awayScore": 3,
+                        "xg": [111, 103],
+                        "shapes": {"home": "3-4-1-2", "away": "4-2-3-1"},
+                        "homeStats": {"possession": 58, "shots": 12, "shotsOnTarget": 4, "corners": 9},
+                        "awayStats": {"possession": 42, "shots": 11, "shotsOnTarget": 4, "corners": 1},
+                        "paper": {"half": [[0, 5, 2, 346], [0, 2, 1, 201]]},
+                        "events": [
+                            {"minute": 62, "type": "GOAL", "teamId": "t3"},
+                            {"minute": 72, "type": "GOAL", "teamId": "t3"},
+                            {"minute": 89, "type": "GOAL", "teamId": "t3"},
+                        ],
+                        "playerRatings": {"p1": 5.7, "p10": 6.8, "old_opp_1": 9.2},
+                        "manOfMatch": "old_opp_1",
+                    },
+                    {
+                        "id": "cup_m2",
+                        "leagueId": "cup_eng_lcup",
+                        "cupStage": "ROUND_2",
+                        "date": "2026-10-18",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t2",
+                        "played": False,
+                    },
+                ],
+            }
+        ]
+
+        # Schema 63 width/depth slots + crossed outSlots + styleFit mismatch + captain omitted + unhappy starter + stale opp
+        career["teams"][0]["styleFit"] = {"style": "PRESS", "fit": 0.225, "planBStyle": "POSSESSION", "planBFit": 0.88}
+        career["playersMap"]["t1"][4]["morale"] = 45
+        career["tactics"]["slots"][0] = {"role": "GK", "width": 0.5, "depth": 0.02}
+        career["tactics"]["slots"][7] = {"role": "LW", "width": 0.14, "depth": 0.40}
+        career["tactics"]["outSlots"] = [dict(s) for s in career["tactics"]["slots"]]
+        career["tactics"]["outSlots"][7] = {"role": "RW", "width": 0.86, "depth": 0.40}
+        career["tactics"]["captainId"] = "p14"  # healthy Backup Keeper omitted from lineup and bench
+        career["tactics"]["opposition"] = {"old_opp_1": {"mark": "TIGHT"}}
+
+        path = self.save_path.parent / "rich.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path)
+
+        # Cup match appears first in recentResults & upcomingFixtures without affecting league standings
+        self.assertEqual(d["leagueStandings"]["userRow"]["P"], 2)
+        self.assertEqual(d["recentResults"][0]["competitionType"], "cup")
+        self.assertEqual(d["recentResults"][0]["cupStage"], "ROUND_1")
+        self.assertEqual(d["recentResults"][0]["shapes"], {"us": "3-4-1-2", "opp": "4-2-3-1"})
+        self.assertEqual(d["recentResults"][0]["stats"]["possession"], 58)
+        self.assertEqual(d["recentResults"][0]["firstHalf"], {"score": "0-0", "shots": "5-2", "xG": "0.35-0.2"})
+        self.assertEqual(d["recentResults"][0]["goalMinutes"], ["62' opp", "72' opp", "89' opp"])
+        self.assertEqual(d["recentResults"][0]["userRatings"]["best"], {"name": "Drew Striker", "rating": 6.8})
+        self.assertEqual(d["recentResults"][0]["userRatings"]["worst"], {"name": "Alex Keeper", "rating": 5.7})
+        self.assertEqual(d["upcomingFixtures"][0]["competitionType"], "cup")
+        self.assertEqual(d["upcomingFixtures"][0]["date"], "2026-10-18")
+
+        # Schema 63 width/depth mapped to slotX/slotY
+        gk_slot = d["tactics"]["lineup"][0]
+        self.assertEqual(gk_slot["slotX"], 0.5)
+        self.assertEqual(gk_slot["slotY"], 0.878)
+
+        # All 5 new tactical flags triggered
+        tflags = "\n".join(d["tactics"]["tacticalFlags"])
+        self.assertIn("Crossed Flanks: Morgan WingL shifts LW -> RW out of possession", tflags)
+        self.assertIn("Style Fit Mismatch: PRESS at 22% (Plan B POSSESSION is 88%)", tflags)
+        self.assertIn("Unhappy Starter: Jamie Right in XI (morale 45)", tflags)
+        self.assertIn("Captain Omitted: Backup Keeper (GK) is healthy but not in matchday squad", tflags)
+        self.assertIn("Stale Opposition Instructions: 1 player(s) targeted at Old Opponent FC", tflags)
+
+    def test_snappy_wlfjson_indexeddb_blob_and_symlink_dedup(self) -> None:
+        # Build a minimal valid Snappy-compressed V8 wlfJson blob (uncompressed literal stream + back-ref copy)
+        sample = make_sample_save()
+        career_json = json.dumps(sample["career"], ensure_ascii=False).encode("utf-8")
+        len_varint = bytearray()
+        n = len(career_json)
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            len_varint.append(b | 0x80 if n else b)
+            if not n:
+                break
+        v8_buf = b'\xff\x15\xfe\x00\xff\x10o"\x07wlfJson"' + bytes(len_varint) + career_json + b"{\x01"
+
+        # Encode v8_buf into valid raw Snappy (varint ulen + chunked literals)
+        snappy = bytearray()
+        u = len(v8_buf)
+        while True:
+            b = u & 0x7F
+            u >>= 7
+            snappy.append(b | 0x80 if u else b)
+            if not u:
+                break
+        pos = 0
+        while pos < len(v8_buf):
+            chunk = v8_buf[pos : pos + 4096]
+            clen = len(chunk) - 1
+            if clen < 60:
+                snappy.append(clen << 2)
+            elif clen < 256:
+                snappy.append(60 << 2)
+                snappy.append(clen)
+            else:
+                snappy.append(61 << 2)
+                snappy.extend(clen.to_bytes(2, "little"))
+            snappy.extend(chunk)
+            pos += len(chunk)
+
+        blob_bytes = b"\xff\x11\x02" + bytes(snappy)
+        blob_path = self.save_path.parent / "snappy_blob"
+        blob_path.write_bytes(blob_bytes)
+
+        d = extract_wlf.extract_digest(blob_path)
+        self.assertEqual(d["meta"]["sourceKind"], "indexeddb-live")
+        self.assertEqual(d["club"]["name"], "Demo United FC")
+
+        # Symlinked roots deduplicate identical cloud saves
+        real_root = Path(self.tmpdir.name) / "real_wlf"
+        (real_root / "cloud").mkdir(parents=True)
+        shutil.copyfile(self.save_path, real_root / "cloud/career.wlf")
+        link_root = Path(self.tmpdir.name) / "link_wlf"
+        try:
+            link_root.symlink_to(real_root, target_is_directory=True)
+        except OSError:
+            return
+        with mock.patch.object(extract_wlf, "candidate_wlf_roots", return_value=[real_root, link_root]):
+            cands = extract_wlf.find_save_candidates(None)
+        self.assertEqual(len(cands), 1)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:
