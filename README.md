@@ -49,7 +49,7 @@ Turn your local `.wlf` save (or live in-game Electron `IndexedDB` snapshot) into
   - Sortable, searchable, filterable **Full Squad** table (`All`, `Expiring`, `High POT Gap`, `Unhappy / Listed`, `U21`)
   - Growth & development flags (capped focus slots, starved prospects, bench streaks) + Youth/Reserves
   - Economy & stadium audit (cash buffer, wage-to-revenue %, stadium fill, sponsor traps)
-  - Market depth audit, priority renewals, sell candidates, and scouted free agents
+  - Market depth audit, priority renewals, sell candidates, and an interactive **Market Scanner** spanning all scouting lists (`shortlist`, `watchLists`, `scouting.known`) and open markets (`transfer_listed`, `free_agent`, `bosman`, `loan`, `release_clause`, `open_market` standouts) with fog-of-war-safe scout observation pinning
 - **AI Agent Skill (`wlf-season-planner`):** Works natively with Claude Code, Codex, Cursor, and Antigravity for **Mid-Season Pulse**, **Pre-Season Setup**, and **Next 5 Clicks** workflows.
 - **Web LLM Support:** Upload your compact ~50 KB `local/digest.json` to ChatGPT, Claude, or Gemini using [prompts/web-llm-prompt.md](prompts/web-llm-prompt.md).
 - **Starter Training Plans:** Generic JSON presets in [presets/training-plans/](presets/training-plans/) ready to import via WLF's in-game **Training → Import** dialog.
@@ -83,10 +83,11 @@ py -3 wlf.py --html --open
 
 This auto-detects your newest career save (preferring the live `IndexedDB` snapshot if newer than `cloud/career.wlf`), writes the interactive HTML dashboard to `local/reports/<club>-<season>-dashboard.html`, and opens it in your browser.
 
-Want a fast terminal summary instead?
+Want a fast terminal summary or full market scan instead?
 
 ```bash
 python3 wlf.py --summary
+python3 wlf.py --scan-market --market-role RB --market-max-age 26
 ```
 
 Want to point to a specific save file?

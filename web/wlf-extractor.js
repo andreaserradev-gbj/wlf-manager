@@ -2547,10 +2547,12 @@
 
     const starterRoles = new Set(lineupSummary.map((x) => x.naturalRole));
     const marketNeeds = [];
+    const neededSlotsSet = new Set();
     const structuredActions = [];
 
     for (const depth of roleDepth) {
       if (isNumber(depth.best) && depth.best <= xiAvg - 5 && starterRoles.has(depth.role)) {
+        neededSlotsSet.add(depth.role);
         const msg = `Upgrade ${depth.role}: best is ${depth.bestName} (${depth.best} vs XI avg ${pyFloatStr(xiAvg)})`;
         marketNeeds.push(msg);
         structuredActions.push({
@@ -2574,6 +2576,7 @@
         if (roles.some((r) => accepted.has(r))) natCount += 1;
       }
       if (natCount < 2) {
+        neededSlotsSet.add(slot);
         const msg = `Thin Depth at ${slot}: only ${natCount} natural player(s) in first team`;
         marketNeeds.push(msg);
         structuredActions.push({
@@ -2624,8 +2627,525 @@
       {
         xiAvgRating: xiAvg,
         roleDepth,
+        neededSlots: Array.from(neededSlotsSet).sort(cmpStr),
         marketNeeds,
         sellCandidates,
+      },
+      structuredActions,
+    ];
+  }
+
+  const MARKET_CHANNELS = [
+    "shortlist",
+    "scouted",
+    "transfer_listed",
+    "free_agent",
+    "bosman",
+    "loan",
+    "release_clause",
+    "open_market",
+  ];
+
+  function acceptedRolesForSlot(slot) {
+    if (Object.prototype.hasOwnProperty.call(SLOT_TO_ROLES, slot)) {
+      return SLOT_TO_ROLES[slot];
+    }
+    for (const roles of Object.values(SLOT_TO_ROLES)) {
+      if (roles.has(slot)) return roles;
+    }
+    return new Set([slot]);
+  }
+
+  function potentialBandMidpoint(band) {
+    if (Array.isArray(band) && band.length === 2) {
+      if (isNumber(band[0]) && isNumber(band[1])) {
+        return (band[0] + band[1]) / 2.0;
+      }
+    }
+    if (typeof band === "string" && band.includes("-")) {
+      const idx = band.indexOf("-");
+      const a = Number(band.slice(0, idx).trim());
+      const b = Number(band.slice(idx + 1).trim());
+      if (!Number.isNaN(a) && !Number.isNaN(b) && band.slice(0, idx).trim() !== "" && band.slice(idx + 1).trim() !== "") {
+        return (a + b) / 2.0;
+      }
+    }
+    return null;
+  }
+
+  function scoutSourceForPlayer(pid, knownMap, assignmentPids) {
+    if (!Object.prototype.hasOwnProperty.call(knownMap, pid)) return null;
+    const kinfo = knownMap[pid];
+    if (isPlainObject(kinfo)) {
+      if (kinfo.report) return "report";
+      if (kinfo.missionKnow || assignmentPids.has(pid)) return "mission";
+      if (kinfo.met) return "met";
+      return "known";
+    }
+    return assignmentPids.has(pid) ? "mission" : "known";
+  }
+
+  function actionHintForCandidate(
+    isKnown,
+    inShortlist,
+    isFa,
+    isExp,
+    isTlisted,
+    isDistressed,
+    isLlisted,
+    isLoanOpp,
+    hasAffordableClause
+  ) {
+    if (!isKnown) {
+      if (inShortlist) return "Scout shortlisted target";
+      if (isFa) return "Scout free agent";
+      if (isExp) return "Scout for Bosman";
+      if (isTlisted || isDistressed) return "Scout listed target";
+      if (isLlisted || isLoanOpp) return "Scout for loan";
+      if (hasAffordableClause) return "Scout (clause target)";
+      return "Add to scout observation";
+    }
+    if (isFa) return "Approach free agent";
+    if (isExp) return "Approach pre-contract";
+    if (isTlisted || isDistressed) return "Bid (listed target)";
+    if (isLlisted || isLoanOpp) return "Loan enquiry";
+    if (hasAffordableClause) return "Check release clause";
+    if (inShortlist) return "Shortlisted — ready";
+    return "Scouted — shortlist/bid";
+  }
+
+  function scanMarkets(
+    career,
+    userTeamId,
+    team,
+    teamsById,
+    leagueMap,
+    playersMap,
+    xiAvg,
+    neededSlots,
+    agentByPid,
+    calendarDate,
+    seasonYear,
+    includeSpoilers,
+    perMarketLimit
+  ) {
+    const scouting = safeDict(career, "scouting");
+    const knownMap = safeDict(scouting, "known");
+    const assignments = Array.isArray(scouting.assignments) ? scouting.assignments : [];
+    const assignmentPids = new Set();
+    for (const a of assignments) {
+      if (!isPlainObject(a)) continue;
+      for (const pid of a.scannedIds || []) {
+        if (typeof pid === "string") assignmentPids.add(pid);
+      }
+      for (const hl of a.highlights || []) {
+        if (isPlainObject(hl) && typeof hl.playerId === "string") {
+          assignmentPids.add(hl.playerId);
+        }
+      }
+    }
+
+    const shortlistSet = new Set();
+    for (const pid of career.shortlist || []) {
+      if (typeof pid === "string") shortlistSet.add(pid);
+    }
+    const watchlistsByPid = {};
+    for (const wl of career.watchLists || []) {
+      if (!isPlainObject(wl)) continue;
+      const wlName = String(wl.name || "Watchlist");
+      for (const pid of wl.ids || []) {
+        if (typeof pid === "string") {
+          if (!watchlistsByPid[pid]) watchlistsByPid[pid] = [];
+          if (!watchlistsByPid[pid].includes(wlName)) {
+            watchlistsByPid[pid].push(wlName);
+          }
+        }
+      }
+    }
+
+    const neededSlotRoles = neededSlots.map((slot) => [slot, acceptedRolesForSlot(slot)]);
+    const neededGroups = Array.from(new Set(neededSlots.map((slot) => roleGroup(slot)))).sort(cmpStr);
+
+    const userRep = isNumber(team.reputation) ? Number(team.reputation) : null;
+    const cash = isNumber(team.budget) ? pyRound(team.budget) : 0;
+    const tbRaw = resolveTransferBudget(team);
+    const tbPos = isNumber(tbRaw) && tbRaw > 0 ? Number(tbRaw) : 0.0;
+    const maxClauseFee = pyRound(Math.max(tbPos, cash > 0 ? cash * 0.6 : 0.0, 1500000.0));
+    const affordRef = Math.max(tbPos, cash > 0 ? Number(cash) : 0.0);
+
+    const counts = {
+      scannedTotal: 0,
+      shortlist: 0,
+      scouted: 0,
+      transferListed: 0,
+      freeAgents: 0,
+      bosman: 0,
+      loanMarket: 0,
+      releaseClause: 0,
+      openMarket: 0,
+    };
+
+    const buckets = {};
+    for (const ch of MARKET_CHANNELS) buckets[ch] = [];
+
+    function evaluatePlayer(p, isFa, tid, clubName, leagueDisplay, clubCountry, crep) {
+      const pid = p.id;
+      if (typeof pid !== "string" || !pid) return;
+      if (!isFa && p.loanFromTeamId === userTeamId) return;
+
+      counts.scannedTotal += 1;
+
+      const isKnown = Object.prototype.hasOwnProperty.call(knownMap, pid);
+      const inShortlist = shortlistSet.has(pid) || Object.prototype.hasOwnProperty.call(watchlistsByPid, pid);
+      const isTlisted = Boolean(p.isTransferListed);
+      const isLlisted = Boolean(p.isLoanListed);
+      const isDistressed = Boolean(p.transferRequest || p.unsettled);
+      const isOnLoan = Boolean(p.isLoan);
+      const cEnd = isFa ? null : getOrNull(p, "contractEnd");
+      const hasPreContract = Boolean(p.preContract);
+      const isExp =
+        !isFa &&
+        !isOnLoan &&
+        !hasPreContract &&
+        isExpiringContract(cEnd, calendarDate, seasonYear);
+      const rcObj = safeDict(p, "releaseClause");
+      const rcRaw = isFa ? null : rcObj.fee;
+      const rcFee = isNumber(rcRaw) && rcRaw > 0 ? pyRound(rcRaw) : null;
+      const hasAffordableClause = rcFee !== null && rcFee <= maxClauseFee;
+
+      const age = isNumber(p.age) ? p.age : null;
+      const prep = isNumber(p.reputation) ? Number(p.reputation) : null;
+      const apps = p.matchesPlayed || 0;
+      const mins = p.seasonMinutes || 0;
+      const goals = p.goals || 0;
+      const assists = p.assists || 0;
+      const avgR = isNumber(p.averageRating) ? Number(p.averageRating) : null;
+      const caps = p.caps || 0;
+
+      const isLoanOpp =
+        !isFa &&
+        !isOnLoan &&
+        !isTlisted &&
+        age !== null &&
+        age <= 22 &&
+        mins <= 300 &&
+        crep !== null &&
+        userRep !== null &&
+        crep >= userRep + 4.0 &&
+        (prep === null || prep >= userRep - 12.0);
+
+      if (inShortlist) counts.shortlist += 1;
+      if (isKnown) counts.scouted += 1;
+      if (isTlisted || isDistressed) counts.transferListed += 1;
+      if (isFa) counts.freeAgents += 1;
+      if (isExp) counts.bosman += 1;
+      if (isLlisted || isLoanOpp) counts.loanMarket += 1;
+      if (hasAffordableClause) counts.releaseClause += 1;
+
+      const repGated = userRep !== null && prep !== null;
+      const matchedChannels = [];
+
+      if (inShortlist) matchedChannels.push("shortlist");
+      if (isKnown) matchedChannels.push("scouted");
+
+      if ((isTlisted || isDistressed) && (age === null || age <= 33)) {
+        if (
+          !repGated ||
+          (prep >= userRep - 14.0 && prep <= userRep + 10.0) ||
+          (isKnown && prep <= userRep + 14.0)
+        ) {
+          matchedChannels.push("transfer_listed");
+        }
+      }
+
+      if (isFa && (age === null || age <= 34)) {
+        if (!repGated || prep >= userRep - 18.0 || isKnown) {
+          matchedChannels.push("free_agent");
+        }
+      }
+
+      if (isExp && (age === null || age <= 32)) {
+        const hasActivity = isKnown || mins >= 270 || caps >= 5 || !repGated;
+        if (hasActivity && (!repGated || (prep >= userRep - 12.0 && prep <= userRep + 10.0))) {
+          matchedChannels.push("bosman");
+        }
+      }
+
+      if (isLlisted && (!repGated || prep <= userRep + 14.0)) {
+        matchedChannels.push("loan");
+      } else if (isLoanOpp) {
+        matchedChannels.push("loan");
+      }
+
+      if (hasAffordableClause && (age === null || age <= 30)) {
+        if (!repGated || (prep >= userRep - 12.0 && prep <= userRep + 12.0)) {
+          matchedChannels.push("release_clause");
+        }
+      }
+
+      const isOpenLead =
+        !isKnown &&
+        !isFa &&
+        !isTlisted &&
+        !isDistressed &&
+        !isLlisted &&
+        !isExp &&
+        !isOnLoan &&
+        avgR !== null &&
+        avgR >= 7.0 &&
+        ((repGated &&
+          prep >= userRep - 10.0 &&
+          prep <= userRep + 8.0 &&
+          (age === null || age <= 29) &&
+          mins >= 450) ||
+          (!repGated && mins >= 270));
+      if (isOpenLead) {
+        counts.openMarket += 1;
+        matchedChannels.push("open_market");
+      }
+
+      if (!matchedChannels.length) return;
+
+      const role = roleCode(p);
+      const altRoles = (p.altRoles || []).filter((r) => typeof r === "string");
+      const pRoles = new Set([role, ...altRoles]);
+      const matchedNeeds = [];
+      for (const [slot, acc] of neededSlotRoles) {
+        for (const r of pRoles) {
+          if (acc.has(r)) {
+            matchedNeeds.push(slot);
+            break;
+          }
+        }
+      }
+      const fitsNeed = matchedNeeds.length > 0;
+      const canSeeStats = isKnown || includeSpoilers;
+
+      let score;
+      if (canSeeStats) {
+        const ratingNum = isNumber(p.rating) ? Number(p.rating) : xiAvg;
+        score = 50.0 + (ratingNum - xiAvg) * 3.0;
+        if (includeSpoilers && isNumber(p.potential)) {
+          score += Math.max(0.0, Number(p.potential) - ratingNum) * 0.8;
+        } else {
+          const pbMid = potentialBandMidpoint(p.potentialBand);
+          if (pbMid !== null) {
+            score += Math.max(0.0, pbMid - ratingNum) * 0.6;
+          }
+        }
+        if (fitsNeed) score += 12.0;
+        if (isExp) score += 4.0;
+        if (isTlisted || isDistressed) score += 3.5;
+        if (isFa) score += 3.0;
+        if (inShortlist) score += 2.5;
+        if (isLlisted || isLoanOpp) score += 2.0;
+        if (age !== null) {
+          if (age <= 23) score += 2.5;
+          else if (age > 29) score -= (age - 29) * 1.5;
+        }
+        if (isNumber(p.value) && affordRef > 0 && p.value > affordRef * 1.5 && !isExp && !isFa) {
+          score -= 6.0;
+        }
+      } else {
+        if (prep !== null) {
+          if (userRep !== null) {
+            const delta = Math.min(10.0, Math.max(-18.0, prep - userRep));
+            score = 50.0 + delta * 1.4;
+          } else {
+            score = prep * 0.7;
+          }
+        } else {
+          score = 45.0;
+        }
+
+        const minWeight = Math.min(1.0, mins / 450.0);
+        if (avgR !== null) {
+          score += (avgR - 6.5) * 8.0 * minWeight;
+        }
+        if (goals > 0 || assists > 0) {
+          score += Math.min(6.0, (goals + assists * 0.8) * 0.45) * minWeight;
+        }
+        if (caps > 0) {
+          score += Math.min(5.0, caps * 0.15);
+        }
+        if (fitsNeed) score += 12.0;
+        if (isDistressed) score += 4.0;
+        if (isTlisted) score += 2.5;
+        if (isExp) score += 2.5;
+        if (isLlisted) score += 2.5;
+        if (isLoanOpp) {
+          const repGap = Math.max(0.0, (crep || 0.0) - (userRep || 0.0));
+          score += 4.0 + Math.min(6.0, repGap * 0.35);
+        }
+        if (hasAffordableClause && rcFee !== null) {
+          score += Math.max(0.0, 4.0 * (1.0 - rcFee / Math.max(1, maxClauseFee)));
+        }
+        if (age !== null) {
+          if (age <= 23) score += 3.0;
+          else if (age <= 27) score += 1.0;
+          else if (age > 29) score -= (age - 29) * 1.5;
+        }
+      }
+
+      const scanScore = pyRound(score, 1);
+      const scoutSource = scoutSourceForPlayer(pid, knownMap, assignmentPids);
+
+      const ratingOut = canSeeStats ? getOrNull(p, "rating") : null;
+      const potOut = canSeeStats
+        ? (includeSpoilers ? getOrNull(p, "potential") : getOrNull(p, "potentialBand"))
+        : null;
+      const valOut = canSeeStats ? (p.value || 0) : null;
+      const wageOut = canSeeStats ? pyRound((p.wage || 0) * 52) : null;
+
+      const row = {
+        id: pid,
+        name: getOrNull(p, "name"),
+        club: clubName,
+        clubId: tid,
+        league: leagueDisplay,
+        country: clubCountry || getOrNull(p, "nationality"),
+        nationality: getOrNull(p, "nationality"),
+        age,
+        role,
+        roleGroup: roleGroup(role),
+        altRoles,
+        foot: getOrNull(p, "foot"),
+        scouted: isKnown,
+        needsScouting: !isKnown,
+        scoutSource,
+        inShortlist,
+        watchLists: watchlistsByPid[pid] || [],
+        markets: matchedChannels,
+        primaryMarket: matchedChannels[0],
+        isTransferListed: isTlisted,
+        isLoanListed: isLlisted,
+        isLoanOpportunity: isLoanOpp,
+        isDistressed,
+        isExpiring: isExp,
+        isFreeAgent: isFa,
+        contractEnd: cEnd,
+        freeSince: isFa ? getOrNull(p, "freeSince") : null,
+        releaseClauseFee: rcFee,
+        reputation: prep !== null ? pyRound(prep, 1) : null,
+        clubReputation: crep !== null ? pyRound(crep, 1) : null,
+        caps,
+        apps,
+        mins,
+        goals,
+        assists,
+        avgRating: avgR !== null ? pyRound(avgR, 2) : null,
+        rating: ratingOut,
+        potential: potOut,
+        value: valOut,
+        wageYearly: wageOut,
+        fitsNeed,
+        matchedNeeds,
+        agentTalk: agentByPid[pid] || null,
+        scanScore,
+        actionHint: actionHintForCandidate(
+          isKnown,
+          inShortlist,
+          isFa,
+          isExp,
+          isTlisted,
+          isDistressed,
+          isLlisted,
+          isLoanOpp,
+          hasAffordableClause
+        ),
+      };
+
+      const nameSort = String(p.name || "");
+      for (const ch of matchedChannels) {
+        buckets[ch].push([scanScore, nameSort, pid, row]);
+      }
+    }
+
+    for (const [tid, plist] of Object.entries(playersMap)) {
+      if (tid === userTeamId || !Array.isArray(plist)) continue;
+      const clubObj = teamsById[tid] || {};
+      const clubName = clubObj.name || tid;
+      const lg = leagueMap[clubObj.leagueId] || {};
+      const lgDisplay = lg.name || lg.shortName || clubObj.leagueId || null;
+      const clubCountry = getOrNull(clubObj, "country");
+      const crep = isNumber(clubObj.reputation) ? Number(clubObj.reputation) : null;
+      for (const p of plist) {
+        if (isPlainObject(p)) {
+          evaluatePlayer(p, false, tid, clubName, lgDisplay, clubCountry, crep);
+        }
+      }
+    }
+
+    for (const p of career.freeAgents || []) {
+      if (isPlainObject(p)) {
+        evaluatePlayer(p, true, null, "Free Agent", null, null, null);
+      }
+    }
+
+    const limit = Math.max(1, Math.trunc(perMarketLimit));
+    const selectedById = {};
+    for (const ch of MARKET_CHANNELS) {
+      const items = buckets[ch];
+      items.sort((a, b) => {
+        if (a[0] !== b[0]) return b[0] - a[0];
+        const c1 = cmpStr(a[1], b[1]);
+        if (c1 !== 0) return c1;
+        return cmpStr(a[2], b[2]);
+      });
+      for (const [, , pid, row] of items.slice(0, limit)) {
+        if (!Object.prototype.hasOwnProperty.call(selectedById, pid)) {
+          selectedById[pid] = row;
+        }
+      }
+    }
+
+    const candidates = Object.values(selectedById);
+    candidates.sort((a, b) => {
+      if (a.scanScore !== b.scanScore) return b.scanScore - a.scanScore;
+      const c1 = cmpStr(a.name || "", b.name || "");
+      if (c1 !== 0) return c1;
+      return cmpStr(a.id || "", b.id || "");
+    });
+
+    const needsScoutingCount = candidates.filter((c) => c.needsScouting).length;
+    const needFitOpen = candidates.filter((c) => c.needsScouting && c.fitsNeed);
+    const needFitScouted = candidates.filter((c) => c.scouted && c.fitsNeed);
+
+    counts.candidatesTotal = candidates.length;
+    counts.needsScoutingCount = needsScoutingCount;
+    counts.scoutedCandidatesCount = candidates.length - needsScoutingCount;
+
+    const structuredActions = [];
+    if (needFitOpen.length > 0) {
+      const topNames = needFitOpen.slice(0, 3).map((c) => `${c.name} (${c.role})`).join(", ");
+      const slotsTxt = neededSlots.join(", ");
+      structuredActions.push({
+        id: "mkt:scout-observations",
+        tag: "Market",
+        severity: "info",
+        title: `Scout Observation Leads: ${needFitOpen.length} open-market target(s) fit ${slotsTxt}`,
+        desc: `Top leads to put under scout observation: ${topNames}. Open Market Scanner to filter by market.`,
+      });
+    }
+
+    return [
+      {
+        neededSlots: neededSlots.slice(),
+        neededRoleGroups: neededGroups,
+        clubContext: {
+          reputation: userRep !== null ? pyRound(userRep, 1) : null,
+          xiAvgRating: xiAvg,
+          cash,
+          transferBudget: isNumber(tbRaw) ? pyRound(tbRaw) : null,
+          maxClauseFee,
+          scoutPackage: getOrNull(team, "scoutPackage"),
+        },
+        counts,
+        summary: {
+          needFitOpenCount: needFitOpen.length,
+          needFitScoutedCount: needFitScouted.length,
+        },
+        candidates,
       },
       structuredActions,
     ];
@@ -2636,6 +3156,7 @@
     const includeSpoilers = Boolean(opts.includeSpoilers);
     const maxFreeAgents = opts.maxFreeAgents != null ? opts.maxFreeAgents : 25;
     const redact = Boolean(opts.redact);
+    const marketLimit = opts.marketLimit != null ? opts.marketLimit : 20;
     const rawSavePath = opts.savePath != null ? String(opts.savePath) : "career.wlf";
     const sourceKind = opts.sourceKind != null ? String(opts.sourceKind) : "browser-file";
 
@@ -2954,6 +3475,22 @@
       });
     }
 
+    const [marketScannerDigest, scannerActions] = scanMarkets(
+      career,
+      userTeamId,
+      team,
+      teamsById,
+      leagueMap,
+      playersMap,
+      marketDigest.xiAvgRating,
+      marketDigest.neededSlots,
+      agentByPid,
+      calendarDate,
+      seasonYear,
+      includeSpoilers,
+      marketLimit
+    );
+
     // Release clause poaching risk for own non-loan players
     const clauseActions = [];
     for (const p of squad) {
@@ -3108,6 +3645,7 @@
       });
     }
     actionItems.push(...mktActions.slice(0, 5));
+    actionItems.push(...scannerActions);
 
     const leagueDisplay = league.name || league.shortName || getOrNull(team, "leagueId");
     const leagueTotalRounds = league.totalRounds || getOrNull(career, "totalRounds");
@@ -3245,6 +3783,7 @@
         incomingOffers: career.incomingOffers || [],
         negotiations: negotiationsList,
       },
+      marketScanner: marketScannerDigest,
       freeAgentHighlights: faSliced,
       recentInboxAlerts: inboxAlerts.slice(0, 30),
     };

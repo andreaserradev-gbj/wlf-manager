@@ -18,6 +18,9 @@ python3 wlf.py --out local/digest.json --html
 # Fast terminal/Markdown pulse (no LLM needed)
 python3 wlf.py --summary
 
+# Scan all markets (scouting lists + open markets for scout observation)
+python3 wlf.py --scan-market --market-role CM --market-max-age 26
+
 # Build & preview the GitHub Pages drag-and-drop web app locally
 python3 scripts/build_pages.py --serve --port 8000
 ```

@@ -2331,6 +2331,7 @@ def analyze_market(
 
     starter_roles = {x.get("naturalRole") for x in lineup_summary}
     market_needs: list[str] = []
+    needed_slots_set: set[str] = set()
     structured_actions: list[dict[str, str]] = []
 
     for depth in role_depth:
@@ -2339,6 +2340,7 @@ def analyze_market(
             and depth["best"] <= xi_avg - 5
             and depth["role"] in starter_roles
         ):
+            needed_slots_set.add(depth["role"])
             msg = f"Upgrade {depth['role']}: best is {depth['bestName']} ({depth['best']} vs XI avg {xi_avg})"
             market_needs.append(msg)
             structured_actions.append({
@@ -2353,6 +2355,7 @@ def analyze_market(
         accepted = SLOT_TO_ROLES.get(slot, set())
         nat_count = sum(1 for p in squad if ({p["role"]} | set(p["altRoles"])) & accepted)
         if nat_count < 2:
+            needed_slots_set.add(slot)
             msg = f"Thin Depth at {slot}: only {nat_count} natural player(s) in first team"
             market_needs.append(msg)
             structured_actions.append({
@@ -2391,8 +2394,548 @@ def analyze_market(
     return {
         "xiAvgRating": xi_avg,
         "roleDepth": role_depth,
+        "neededSlots": sorted(needed_slots_set),
         "marketNeeds": market_needs,
         "sellCandidates": sell_candidates,
+    }, structured_actions
+
+
+MARKET_CHANNELS: tuple[str, ...] = (
+    "shortlist",
+    "scouted",
+    "transfer_listed",
+    "free_agent",
+    "bosman",
+    "loan",
+    "release_clause",
+    "open_market",
+)
+
+
+def _accepted_roles_for_slot(slot: str) -> set[str]:
+    if slot in SLOT_TO_ROLES:
+        return SLOT_TO_ROLES[slot]
+    for roles in SLOT_TO_ROLES.values():
+        if slot in roles:
+            return roles
+    return {slot}
+
+
+def _potential_band_midpoint(band: Any) -> float | None:
+    if isinstance(band, list) and len(band) == 2:
+        lo, hi = band[0], band[1]
+        if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+            return (lo + hi) / 2.0
+    if isinstance(band, str) and "-" in band:
+        parts = band.split("-", 1)
+        try:
+            return (float(parts[0].strip()) + float(parts[1].strip())) / 2.0
+        except ValueError:
+            return None
+    return None
+
+
+def _scout_source_for_player(
+    pid: str, known_map: dict[str, Any], assignment_pids: set[str]
+) -> str | None:
+    if pid not in known_map:
+        return None
+    kinfo = known_map.get(pid)
+    if isinstance(kinfo, dict):
+        if kinfo.get("report"):
+            return "report"
+        if kinfo.get("missionKnow") or pid in assignment_pids:
+            return "mission"
+        if kinfo.get("met"):
+            return "met"
+        return "known"
+    return "mission" if pid in assignment_pids else "known"
+
+
+def _action_hint_for_candidate(
+    is_known: bool,
+    in_shortlist: bool,
+    is_fa: bool,
+    is_exp: bool,
+    is_tlisted: bool,
+    is_distressed: bool,
+    is_llisted: bool,
+    is_loan_opp: bool,
+    has_affordable_clause: bool,
+) -> str:
+    if not is_known:
+        if in_shortlist:
+            return "Scout shortlisted target"
+        if is_fa:
+            return "Scout free agent"
+        if is_exp:
+            return "Scout for Bosman"
+        if is_tlisted or is_distressed:
+            return "Scout listed target"
+        if is_llisted or is_loan_opp:
+            return "Scout for loan"
+        if has_affordable_clause:
+            return "Scout (clause target)"
+        return "Add to scout observation"
+    if is_fa:
+        return "Approach free agent"
+    if is_exp:
+        return "Approach pre-contract"
+    if is_tlisted or is_distressed:
+        return "Bid (listed target)"
+    if is_llisted or is_loan_opp:
+        return "Loan enquiry"
+    if has_affordable_clause:
+        return "Check release clause"
+    if in_shortlist:
+        return "Shortlisted — ready"
+    return "Scouted — shortlist/bid"
+
+
+def scan_markets(
+    career: dict[str, Any],
+    user_team_id: str,
+    team: dict[str, Any],
+    teams_by_id: dict[str, dict[str, Any]],
+    league_map: dict[str, dict[str, Any]],
+    players_map: dict[str, Any],
+    xi_avg: float,
+    needed_slots: list[str],
+    agent_by_pid: dict[str, dict[str, Any]],
+    calendar_date: str,
+    season_year: int,
+    include_spoilers: bool = False,
+    per_market_limit: int = 20,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Scan all player markets (scouting lists + open markets) with strict fog-of-war safety.
+
+    Unscouted players never expose or rank by hidden rating, potential, value, or wage
+    unless `include_spoilers=True`.
+    """
+    scouting = _safe_dict(career, "scouting")
+    known_map = _safe_dict(scouting, "known")
+    assignments = scouting.get("assignments") or []
+    assignment_pids: set[str] = set()
+    for a in assignments:
+        if not isinstance(a, dict):
+            continue
+        for pid in a.get("scannedIds") or []:
+            if isinstance(pid, str):
+                assignment_pids.add(pid)
+        for hl in a.get("highlights") or []:
+            if isinstance(hl, dict) and isinstance(hl.get("playerId"), str):
+                assignment_pids.add(hl["playerId"])
+
+    shortlist_set: set[str] = {
+        pid for pid in (career.get("shortlist") or []) if isinstance(pid, str)
+    }
+    watchlists_by_pid: dict[str, list[str]] = {}
+    for wl in career.get("watchLists") or []:
+        if not isinstance(wl, dict):
+            continue
+        wl_name = str(wl.get("name") or "Watchlist")
+        for pid in wl.get("ids") or []:
+            if isinstance(pid, str):
+                wl_list = watchlists_by_pid.setdefault(pid, [])
+                if wl_name not in wl_list:
+                    wl_list.append(wl_name)
+
+    needed_slot_roles: list[tuple[str, set[str]]] = [
+        (slot, _accepted_roles_for_slot(slot)) for slot in needed_slots
+    ]
+    needed_groups = sorted({role_group(slot) for slot in needed_slots})
+
+    user_rep_raw = team.get("reputation")
+    user_rep = float(user_rep_raw) if isinstance(user_rep_raw, (int, float)) else None
+    cash_raw = team.get("budget")
+    cash = round(cash_raw) if isinstance(cash_raw, (int, float)) else 0
+    tb_raw = _resolve_transfer_budget(team)
+    tb_pos = float(tb_raw) if isinstance(tb_raw, (int, float)) and tb_raw > 0 else 0.0
+    max_clause_fee = round(max(tb_pos, cash * 0.6 if cash > 0 else 0.0, 1_500_000.0))
+    afford_ref = max(tb_pos, float(cash) if cash > 0 else 0.0)
+
+    counts: dict[str, int] = {
+        "scannedTotal": 0,
+        "shortlist": 0,
+        "scouted": 0,
+        "transferListed": 0,
+        "freeAgents": 0,
+        "bosman": 0,
+        "loanMarket": 0,
+        "releaseClause": 0,
+        "openMarket": 0,
+    }
+
+    # Each bucket stores (score, name_sort, pid, record_builder_tuple)
+    buckets: dict[str, list[tuple[float, str, str, dict[str, Any]]]] = {
+        ch: [] for ch in MARKET_CHANNELS
+    }
+
+    def evaluate_player(
+        p: dict[str, Any],
+        is_fa: bool,
+        tid: str | None,
+        club_name: str,
+        league_display: str | None,
+        club_country: str | None,
+        crep: float | None,
+    ) -> None:
+        pid = p.get("id")
+        if not isinstance(pid, str) or not pid:
+            return
+        if not is_fa and p.get("loanFromTeamId") == user_team_id:
+            return
+
+        counts["scannedTotal"] += 1
+
+        is_known = pid in known_map
+        in_shortlist = (pid in shortlist_set) or (pid in watchlists_by_pid)
+        is_tlisted = bool(p.get("isTransferListed"))
+        is_llisted = bool(p.get("isLoanListed"))
+        is_distressed = bool(p.get("transferRequest") or p.get("unsettled"))
+        is_on_loan = bool(p.get("isLoan"))
+        c_end = None if is_fa else p.get("contractEnd")
+        has_pre_contract = bool(p.get("preContract"))
+        is_exp = (
+            (not is_fa)
+            and (not is_on_loan)
+            and (not has_pre_contract)
+            and is_expiring_contract(c_end, calendar_date, season_year)
+        )
+        rc_obj = _safe_dict(p, "releaseClause")
+        rc_raw = rc_obj.get("fee") if not is_fa else None
+        rc_fee = round(rc_raw) if isinstance(rc_raw, (int, float)) and rc_raw > 0 else None
+        has_affordable_clause = rc_fee is not None and rc_fee <= max_clause_fee
+
+        age_raw = p.get("age")
+        age = age_raw if isinstance(age_raw, (int, float)) else None
+        prep_raw = p.get("reputation")
+        prep = float(prep_raw) if isinstance(prep_raw, (int, float)) else None
+        apps = p.get("matchesPlayed") or 0
+        mins = p.get("seasonMinutes") or 0
+        goals = p.get("goals") or 0
+        assists = p.get("assists") or 0
+        avg_raw = p.get("averageRating")
+        avg_r = float(avg_raw) if isinstance(avg_raw, (int, float)) else None
+        caps = p.get("caps") or 0
+
+        is_loan_opp = (
+            (not is_fa)
+            and (not is_on_loan)
+            and (not is_tlisted)
+            and (age is not None and age <= 22)
+            and mins <= 300
+            and crep is not None
+            and user_rep is not None
+            and crep >= user_rep + 4.0
+            and (prep is None or prep >= user_rep - 12.0)
+        )
+
+        # Open-market universe counts (full save scale)
+        if in_shortlist:
+            counts["shortlist"] += 1
+        if is_known:
+            counts["scouted"] += 1
+        if is_tlisted or is_distressed:
+            counts["transferListed"] += 1
+        if is_fa:
+            counts["freeAgents"] += 1
+        if is_exp:
+            counts["bosman"] += 1
+        if is_llisted or is_loan_opp:
+            counts["loanMarket"] += 1
+        if has_affordable_clause:
+            counts["releaseClause"] += 1
+
+        # Determine realistic channel membership for candidate buckets
+        rep_gated = (user_rep is not None) and (prep is not None)
+        matched_channels: list[str] = []
+
+        if in_shortlist:
+            matched_channels.append("shortlist")
+        if is_known:
+            matched_channels.append("scouted")
+
+        if (is_tlisted or is_distressed) and (age is None or age <= 33):
+            if not rep_gated or (
+                (user_rep - 14.0 <= prep <= user_rep + 10.0)
+                or (is_known and prep <= user_rep + 14.0)
+            ):
+                matched_channels.append("transfer_listed")
+
+        if is_fa and (age is None or age <= 34):
+            if not rep_gated or prep >= user_rep - 18.0 or is_known:
+                matched_channels.append("free_agent")
+
+        if is_exp and (age is None or age <= 32):
+            has_activity = is_known or mins >= 270 or caps >= 5 or (not rep_gated)
+            if has_activity and (not rep_gated or (user_rep - 12.0 <= prep <= user_rep + 10.0)):
+                matched_channels.append("bosman")
+
+        if is_llisted and (not rep_gated or prep <= user_rep + 14.0):
+            matched_channels.append("loan")
+        elif is_loan_opp:
+            matched_channels.append("loan")
+
+        if has_affordable_clause and (age is None or age <= 30):
+            if not rep_gated or (user_rep - 12.0 <= prep <= user_rep + 12.0):
+                matched_channels.append("release_clause")
+
+        is_open_lead = (
+            (not is_known)
+            and (not is_fa)
+            and (not is_tlisted)
+            and (not is_distressed)
+            and (not is_llisted)
+            and (not is_exp)
+            and (not is_on_loan)
+            and (avg_r is not None and avg_r >= 7.0)
+            and (
+                (
+                    rep_gated
+                    and (user_rep - 10.0 <= prep <= user_rep + 8.0)
+                    and (age is None or age <= 29)
+                    and mins >= 450
+                )
+                or ((not rep_gated) and mins >= 270)
+            )
+        )
+        if is_open_lead:
+            counts["openMarket"] += 1
+            matched_channels.append("open_market")
+
+        if not matched_channels:
+            return
+
+        role = role_code(p)
+        alt_roles = [r for r in (p.get("altRoles") or []) if isinstance(r, str)]
+        p_roles = {role} | set(alt_roles)
+        matched_needs = [slot for slot, acc in needed_slot_roles if p_roles & acc]
+        fits_need = len(matched_needs) > 0
+
+        can_see_stats = is_known or include_spoilers
+
+        if can_see_stats:
+            raw_rating = p.get("rating")
+            rating_num = float(raw_rating) if isinstance(raw_rating, (int, float)) else xi_avg
+            score = 50.0 + (rating_num - xi_avg) * 3.0
+            if include_spoilers and isinstance(p.get("potential"), (int, float)):
+                score += max(0.0, float(p["potential"]) - rating_num) * 0.8
+            else:
+                pb_mid = _potential_band_midpoint(p.get("potentialBand"))
+                if pb_mid is not None:
+                    score += max(0.0, pb_mid - rating_num) * 0.6
+            if fits_need:
+                score += 12.0
+            if is_exp:
+                score += 4.0
+            if is_tlisted or is_distressed:
+                score += 3.5
+            if is_fa:
+                score += 3.0
+            if in_shortlist:
+                score += 2.5
+            if is_llisted or is_loan_opp:
+                score += 2.0
+            if age is not None:
+                if age <= 23:
+                    score += 2.5
+                elif age > 29:
+                    score -= (age - 29) * 1.5
+            val_num = p.get("value")
+            if (
+                isinstance(val_num, (int, float))
+                and afford_ref > 0
+                and val_num > afford_ref * 1.5
+                and not is_exp
+                and not is_fa
+            ):
+                score -= 6.0
+        else:
+            # Strict fog-of-war: score ONLY using public open-market metadata & match stats
+            if prep is not None:
+                if user_rep is not None:
+                    delta = min(10.0, max(-18.0, prep - user_rep))
+                    score = 50.0 + delta * 1.4
+                else:
+                    score = prep * 0.7
+            else:
+                score = 45.0
+
+            min_weight = min(1.0, mins / 450.0)
+            if avg_r is not None:
+                score += (avg_r - 6.5) * 8.0 * min_weight
+            if goals > 0 or assists > 0:
+                score += min(6.0, (goals + assists * 0.8) * 0.45) * min_weight
+            if caps > 0:
+                score += min(5.0, caps * 0.15)
+            if fits_need:
+                score += 12.0
+            if is_distressed:
+                score += 4.0
+            if is_tlisted:
+                score += 2.5
+            if is_exp:
+                score += 2.5
+            if is_llisted:
+                score += 2.5
+            if is_loan_opp:
+                rep_gap = max(0.0, (crep or 0.0) - (user_rep or 0.0))
+                score += 4.0 + min(6.0, rep_gap * 0.35)
+            if has_affordable_clause and rc_fee is not None:
+                score += max(0.0, 4.0 * (1.0 - rc_fee / max(1, max_clause_fee)))
+            if age is not None:
+                if age <= 23:
+                    score += 3.0
+                elif age <= 27:
+                    score += 1.0
+                elif age > 29:
+                    score -= (age - 29) * 1.5
+
+        scan_score = round(score, 1)
+        scout_source = _scout_source_for_player(pid, known_map, assignment_pids)
+
+        if can_see_stats:
+            rating_out = p.get("rating")
+            pot_out = p.get("potential") if include_spoilers else p.get("potentialBand")
+            val_out = p.get("value") or 0
+            wage_out = round((p.get("wage") or 0) * 52)
+        else:
+            rating_out = None
+            pot_out = None
+            val_out = None
+            wage_out = None
+
+        row: dict[str, Any] = {
+            "id": pid,
+            "name": p.get("name"),
+            "club": club_name,
+            "clubId": tid,
+            "league": league_display,
+            "country": club_country or p.get("nationality"),
+            "nationality": p.get("nationality"),
+            "age": age,
+            "role": role,
+            "roleGroup": role_group(role),
+            "altRoles": alt_roles,
+            "foot": p.get("foot"),
+            "scouted": is_known,
+            "needsScouting": not is_known,
+            "scoutSource": scout_source,
+            "inShortlist": in_shortlist,
+            "watchLists": watchlists_by_pid.get(pid) or [],
+            "markets": matched_channels,
+            "primaryMarket": matched_channels[0],
+            "isTransferListed": is_tlisted,
+            "isLoanListed": is_llisted,
+            "isLoanOpportunity": is_loan_opp,
+            "isDistressed": is_distressed,
+            "isExpiring": is_exp,
+            "isFreeAgent": is_fa,
+            "contractEnd": c_end,
+            "freeSince": p.get("freeSince") if is_fa else None,
+            "releaseClauseFee": rc_fee,
+            "reputation": round(prep, 1) if prep is not None else None,
+            "clubReputation": round(crep, 1) if crep is not None else None,
+            "caps": caps,
+            "apps": apps,
+            "mins": mins,
+            "goals": goals,
+            "assists": assists,
+            "avgRating": round(avg_r, 2) if avg_r is not None else None,
+            "rating": rating_out,
+            "potential": pot_out,
+            "value": val_out,
+            "wageYearly": wage_out,
+            "fitsNeed": fits_need,
+            "matchedNeeds": matched_needs,
+            "agentTalk": agent_by_pid.get(pid),
+            "scanScore": scan_score,
+            "actionHint": _action_hint_for_candidate(
+                is_known,
+                in_shortlist,
+                is_fa,
+                is_exp,
+                is_tlisted,
+                is_distressed,
+                is_llisted,
+                is_loan_opp,
+                has_affordable_clause,
+            ),
+        }
+
+        name_sort = str(p.get("name") or "")
+        for ch in matched_channels:
+            buckets[ch].append((scan_score, name_sort, pid, row))
+
+    # Single O(N) pass across all other clubs + free agents
+    for tid, plist in players_map.items():
+        if tid == user_team_id or not isinstance(plist, list):
+            continue
+        club_obj = teams_by_id.get(tid) or {}
+        club_name = club_obj.get("name") or tid
+        lg = league_map.get(club_obj.get("leagueId")) or {}
+        lg_display = lg.get("name") or lg.get("shortName") or club_obj.get("leagueId") or None
+        club_country = club_obj.get("country")
+        crep_raw = club_obj.get("reputation")
+        crep = float(crep_raw) if isinstance(crep_raw, (int, float)) else None
+        for p in plist:
+            if isinstance(p, dict):
+                evaluate_player(p, False, tid, club_name, lg_display, club_country, crep)
+
+    for p in career.get("freeAgents") or []:
+        if isinstance(p, dict):
+            evaluate_player(p, True, None, "Free Agent", None, None, None)
+
+    limit = max(1, int(per_market_limit))
+    selected_by_id: dict[str, dict[str, Any]] = {}
+    for ch in MARKET_CHANNELS:
+        items = buckets[ch]
+        items.sort(key=lambda x: (-x[0], x[1], x[2]))
+        for _, _, pid, row in items[:limit]:
+            if pid not in selected_by_id:
+                selected_by_id[pid] = row
+
+    candidates = list(selected_by_id.values())
+    candidates.sort(key=lambda x: (-x["scanScore"], str(x.get("name") or ""), str(x.get("id") or "")))
+
+    needs_scouting_count = sum(1 for c in candidates if c["needsScouting"])
+    need_fit_open = [c for c in candidates if c["needsScouting"] and c["fitsNeed"]]
+    need_fit_scouted = [c for c in candidates if c["scouted"] and c["fitsNeed"]]
+
+    counts["candidatesTotal"] = len(candidates)
+    counts["needsScoutingCount"] = needs_scouting_count
+    counts["scoutedCandidatesCount"] = len(candidates) - needs_scouting_count
+
+    structured_actions: list[dict[str, str]] = []
+    if need_fit_open:
+        top_names = ", ".join(f"{c['name']} ({c['role']})" for c in need_fit_open[:3])
+        slots_txt = ", ".join(needed_slots)
+        structured_actions.append({
+            "id": "mkt:scout-observations",
+            "tag": "Market",
+            "severity": "info",
+            "title": f"Scout Observation Leads: {len(need_fit_open)} open-market target(s) fit {slots_txt}",
+            "desc": f"Top leads to put under scout observation: {top_names}. Open Market Scanner to filter by market.",
+        })
+
+    return {
+        "neededSlots": list(needed_slots),
+        "neededRoleGroups": needed_groups,
+        "clubContext": {
+            "reputation": round(user_rep, 1) if user_rep is not None else None,
+            "xiAvgRating": xi_avg,
+            "cash": cash,
+            "transferBudget": round(tb_raw) if isinstance(tb_raw, (int, float)) else None,
+            "maxClauseFee": max_clause_fee,
+            "scoutPackage": team.get("scoutPackage"),
+        },
+        "counts": counts,
+        "summary": {
+            "needFitOpenCount": len(need_fit_open),
+            "needFitScoutedCount": len(need_fit_scouted),
+        },
+        "candidates": candidates,
     }, structured_actions
 
 
@@ -2401,6 +2944,7 @@ def extract_digest(
     include_spoilers: bool = False,
     max_free_agents: int = 25,
     redact: bool = False,
+    market_limit: int = 20,
 ) -> dict[str, Any]:
     if isinstance(save_candidates, Path):
         kind = "cloud" if save_candidates.suffix == ".wlf" else "indexeddb-live"
@@ -2661,6 +3205,22 @@ def extract_digest(
             "desc": "Open Scouting -> Assignments to dispatch scouts to target leagues or regions.",
         })
 
+    market_scanner_digest, scanner_actions = scan_markets(
+        career=career,
+        user_team_id=user_team_id,
+        team=team,
+        teams_by_id=teams_by_id,
+        league_map=league_map,
+        players_map=players_map,
+        xi_avg=market_digest["xiAvgRating"],
+        needed_slots=market_digest["neededSlots"],
+        agent_by_pid=agent_by_pid,
+        calendar_date=calendar_date,
+        season_year=season_year,
+        include_spoilers=include_spoilers,
+        per_market_limit=market_limit,
+    )
+
     # Release clause poaching risk for own non-loan players
     clause_actions: list[dict[str, str]] = []
     for p in squad:
@@ -2795,6 +3355,7 @@ def extract_digest(
             "desc": f"Expires {player['contractEnd']} · {player['wageYearly']:,} €/yr",
         })
     action_items.extend(mkt_actions[:5])
+    action_items.extend(scanner_actions)
 
     league_display = league.get("name") or league.get("shortName") or team.get("leagueId")
     league_total_rounds = league.get("totalRounds") or career.get("totalRounds")
@@ -2923,9 +3484,122 @@ def extract_digest(
             "incomingOffers": career.get("incomingOffers") or [],
             "negotiations": negotiations_list,
         },
+        "marketScanner": market_scanner_digest,
         "freeAgentHighlights": fa_candidates,
         "recentInboxAlerts": inbox_alerts[:30],
     }
+
+
+MARKET_CHANNEL_LABELS: dict[str, str] = {
+    "shortlist": "Shortlist & Watchlists",
+    "scouted": "Scouted / Known Pool",
+    "transfer_listed": "Transfer Listed & Distressed",
+    "free_agent": "Free Agents",
+    "bosman": "Expiring / Bosman",
+    "loan": "Loan Market & Youth Loan Leads",
+    "release_clause": "Affordable Release Clauses",
+    "open_market": "Open-Market Standouts (Scout Observation)",
+}
+
+
+def format_market_scan_report(
+    digest: dict[str, Any],
+    role_filter: str | None = None,
+    max_age: int | None = None,
+    per_section: int = 8,
+) -> str:
+    """Format a Markdown Market Scanner report covering scouted lists and open markets."""
+    club = digest["club"]
+    scanner = digest.get("marketScanner") or {}
+    counts = scanner.get("counts") or {}
+    ctx = scanner.get("clubContext") or {}
+    needed = scanner.get("neededSlots") or []
+    candidates = list(scanner.get("candidates") or [])
+
+    role_filter_up = role_filter.strip().upper() if role_filter else None
+    if role_filter_up:
+        accepted = (
+            _accepted_roles_for_slot(role_filter_up)
+            if role_filter_up not in {"GK", "DEF", "MID", "ATT"}
+            else None
+        )
+        filtered = []
+        for c in candidates:
+            if accepted is None:
+                if (c.get("roleGroup") or "").upper() == role_filter_up:
+                    filtered.append(c)
+            else:
+                p_roles = {str(c.get("role") or "").upper()} | {
+                    str(r).upper() for r in (c.get("altRoles") or [])
+                }
+                if p_roles & accepted or role_filter_up in p_roles:
+                    filtered.append(c)
+        candidates = filtered
+
+    if max_age is not None:
+        candidates = [
+            c for c in candidates if isinstance(c.get("age"), (int, float)) and c["age"] <= max_age
+        ]
+
+    spoilers = bool((digest.get("meta") or {}).get("spoilersIncluded"))
+    lines = [
+        f"# {club.get('name', 'Club')} — Market Scanner Report",
+        f"- **Date:** {club.get('calendarDate')} · **League:** {club.get('leagueName')} · **Club Rep:** {ctx.get('reputation') or 'n/a'} · **XI Avg OVR:** {ctx.get('xiAvgRating')}",
+        f"- **Scanned Universe:** {counts.get('scannedTotal', 0):,} players ({counts.get('scouted', 0):,} scouted, {counts.get('transferListed', 0):,} transfer-listed, {counts.get('freeAgents', 0):,} free agents, {counts.get('bosman', 0):,} expiring, {counts.get('loanMarket', 0):,} loan leads, {counts.get('releaseClause', 0):,} affordable clauses, {counts.get('openMarket', 0):,} open-market standouts)",
+        f"- **Squad Needs:** {', '.join(needed) if needed else 'None flagged'} · **Fog-of-War:** {'Spoilers ON' if spoilers else 'Safe (unscouted OVR/POT masked)'}",
+    ]
+    if role_filter_up or max_age is not None:
+        f_parts = []
+        if role_filter_up:
+            f_parts.append(f"role={role_filter_up}")
+        if max_age is not None:
+            f_parts.append(f"maxAge<={max_age}")
+        lines.append(f"- **Active Filters:** {', '.join(f_parts)} ({len(candidates)} matching candidates)")
+
+    def _fmt_row(c: dict[str, Any]) -> str:
+        need_tag = " **[NEEDS FIT]**" if c.get("fitsNeed") else ""
+        club_txt = c.get("club") or "Free Agent"
+        if c.get("league"):
+            club_txt = f"{club_txt} ({c['league']})"
+        if c.get("scouted") or spoilers:
+            pot_txt = f"/{c['potential']}" if c.get("potential") is not None else ""
+            val_txt = f" · val {c['value']:,} €" if isinstance(c.get("value"), (int, float)) and c["value"] > 0 else ""
+            stat_txt = f"OVR {c.get('rating')}{pot_txt}{val_txt}"
+        else:
+            pub_bits = []
+            if c.get("reputation") is not None:
+                pub_bits.append(f"Rep {c['reputation']}")
+            if c.get("avgRating") is not None:
+                pub_bits.append(f"Avg {c['avgRating']} ({c.get('mins', 0)}m)")
+            elif c.get("mins"):
+                pub_bits.append(f"{c['mins']}m")
+            if c.get("caps"):
+                pub_bits.append(f"{c['caps']} caps")
+            stat_txt = f"Unscouted ({', '.join(pub_bits) or 'public profile'})"
+        extra_bits = []
+        if c.get("contractEnd"):
+            extra_bits.append(f"ends {c['contractEnd']}")
+        if c.get("releaseClauseFee"):
+            extra_bits.append(f"clause {c['releaseClauseFee']:,} €")
+        extra_txt = f" · {' · '.join(extra_bits)}" if extra_bits else ""
+        return (
+            f"- **{c['name']}** ({c['role']}, {c.get('age') or '?'}yo) @ {club_txt}{need_tag} — "
+            f"{stat_txt}{extra_txt} → _{c.get('actionHint')}_"
+        )
+
+    for ch in MARKET_CHANNELS:
+        ch_rows = [c for c in candidates if ch in (c.get("markets") or [])]
+        if not ch_rows:
+            continue
+        label = MARKET_CHANNEL_LABELS.get(ch, ch)
+        lines.append(f"\n## {label} ({len(ch_rows)} surfaced)")
+        for c in ch_rows[:per_section]:
+            lines.append(_fmt_row(c))
+
+    if len(candidates) == 0:
+        lines.append("\n_No market candidates match the active filters._")
+
+    return "\n".join(lines) + "\n"
 
 
 def format_markdown_summary(digest: dict[str, Any]) -> str:
@@ -2988,6 +3662,22 @@ def format_markdown_summary(digest: dict[str, Any]) -> str:
     if not sells:
         lines.append("- None flagged.")
 
+    scanner = digest.get("marketScanner") or {}
+    sc_counts = scanner.get("counts") or {}
+    sc_cands = scanner.get("candidates") or []
+    if sc_cands:
+        lines.append(
+            f"\n## Market Scanner ({sc_counts.get('candidatesTotal', len(sc_cands))} surfaced: "
+            f"{sc_counts.get('scoutedCandidatesCount', 0)} scouted, "
+            f"{sc_counts.get('needsScoutingCount', 0)} for scout observation)"
+        )
+        for c in sc_cands[:6]:
+            need_txt = " [NEED]" if c.get("fitsNeed") else ""
+            stat = f"OVR {c['rating']}" if c.get("rating") is not None else f"Rep {c.get('reputation') or '?'}"
+            lines.append(
+                f"- **{c['name']}** ({c['role']}, {c.get('age') or '?'}yo) @ {c.get('club')}{need_txt} — {stat} · {', '.join(c.get('markets') or [])} → {c.get('actionHint')}"
+            )
+
     return "\n".join(lines) + "\n"
 
 
@@ -2997,7 +3687,7 @@ def main(argv: list[str] | None = None) -> None:
         description="Read-only World League Football (.wlf) career save analyzer & dashboard generator."
     )
     parser.add_argument("--save", help="Path to career.wlf or IndexedDB blob (auto-detected if omitted).")
-    parser.add_argument("--out", help="Write JSON digest to file (default: stdout unless --html or --summary is used).")
+    parser.add_argument("--out", help="Write JSON digest to file (default: stdout unless --html, --summary, or --scan-market is used).")
     parser.add_argument(
         "--html",
         nargs="?",
@@ -3006,6 +3696,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--open", action="store_true", help="Open the generated HTML dashboard in your browser (implies --html).")
     parser.add_argument("--summary", action="store_true", help="Print a concise Markdown summary to stdout.")
+    parser.add_argument("--scan-market", action="store_true", help="Print a full Markdown Market Scanner report (scouting lists + open markets) to stdout.")
+    parser.add_argument("--market-role", help="Filter --scan-market output by role or role group (e.g. RB, CM, DEF, MID, ATT, GK).")
+    parser.add_argument("--market-max-age", type=int, help="Filter --scan-market output by maximum player age.")
+    parser.add_argument("--market-limit", type=int, default=20, help="Max top candidates retained per market channel in digest (default: 20).")
     parser.add_argument("--spoilers", action="store_true", help="Include unscouted free agents, opponent OVR, and hidden intake potential.")
     parser.add_argument("--redact", action="store_true", help="Mask local file paths and manager name in digest and console output.")
     parser.add_argument("--max-free-agents", type=int, default=25, help="Max free agents to include (default: 25).")
@@ -3020,6 +3714,7 @@ def main(argv: list[str] | None = None) -> None:
         include_spoilers=args.spoilers,
         max_free_agents=args.max_free_agents,
         redact=args.redact,
+        market_limit=args.market_limit,
     )
 
     if args.out:
@@ -3029,7 +3724,7 @@ def main(argv: list[str] | None = None) -> None:
         out_path.write_text(payload, encoding="utf-8")
         print(
             f"Wrote digest ({len(payload):,} bytes) to {out_path} from {digest['meta']['savePath']} (savedAt={digest['meta']['savedAt']})",
-            file=sys.stderr if args.summary else sys.stdout,
+            file=sys.stderr if (args.summary or args.scan_market) else sys.stdout,
         )
 
     if args.html is not None:
@@ -3049,14 +3744,22 @@ def main(argv: list[str] | None = None) -> None:
         html_path.write_text(html_text, encoding="utf-8")
         print(
             f"Wrote HTML dashboard ({len(html_text):,} bytes) to {html_path}",
-            file=sys.stderr if args.summary else sys.stdout,
+            file=sys.stderr if (args.summary or args.scan_market) else sys.stdout,
         )
         if args.open:
             webbrowser.open(html_path.resolve().as_uri())
 
     if args.summary:
         print(format_markdown_summary(digest))
-    elif not args.out and args.html is None:
+    if args.scan_market:
+        print(
+            format_market_scan_report(
+                digest,
+                role_filter=args.market_role,
+                max_age=args.market_max_age,
+            )
+        )
+    if not args.summary and not args.scan_market and not args.out and args.html is None:
         print(json.dumps(digest, ensure_ascii=False, indent=2))
 
 
