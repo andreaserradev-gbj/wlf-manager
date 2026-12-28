@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.5.0 - 2026-12-28 — Matchday Dossier, Net Loan Wages & Training Load Audits
+
+Fixes schema-63 transfer budget and loan-wage accounting while adding pre-match dossiers, unavailable/yellow-card starter checks, set-piece taker audits, playoff/continental fixtures, and training-load alerts across both the CLI and web app.
+
+### Added
+
+- **Pre-match dossier (`nextMatchPreview`)** — Surfaces weather, pitch wear, derby flags (`rivals`), referee strictness (`referees`), and fixture turnaround congestion on the next match, with automatic alerts for strict referees under aggressive tackling, heavy pitch wear under short build-up, and `<= 3`-day fixture turnarounds.
+- **Matchday availability & discipline alerts** — Flags injured or suspended starters in the Starting XI (with red `INJ`/`SUSP` pitch markers) and tracks starters sitting on 4+ yellow cards.
+- **Set-piece taker & Plan B familiarity audits** — Compares assigned corner, free-kick, and penalty takers against starter `abilityProfile.values`, flags takers omitted from the XI or outclassed by 12+ points, and flags Plan B formations below 60% familiarity.
+- **Playoff & continental fixtures** — Includes `divisionPlayoffs.fixtures` (`(Playoff)`) and distinguishes continental cup ties (`(Cont.)`) from domestic cups in recent results and upcoming fixtures.
+- **Automated training focus & load alerts** — Flags neglected `training.focus` groups (`< 35%`), elevated `facilities.training.risk` (`>= 1.15x`), and `RECOVERY` templates left active when starters are rested with no imminent match.
+
+### Fixed
+
+- **Net loan wage bill & loan expiry accuracy** — Subtracts `loanParentPays` on loaned-in players and adds parent-paid wages on loaned-out players so `wageBillYearly` matches WLF's actual weekly payroll; excludes loaned-in players from `expiringContracts` (showing `loanEnd` instead).
+- **Schema-63 `transferBudget` display** — Resolves `{ window, own }` transfer budget objects so the dashboard KPI strip renders the real transfer budget instead of `—`.
+
+<details>
+<summary>Technical details</summary>
+
+- Updated `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored every change 1:1 in `web/wlf-extractor.js` (`_resolve_transfer_budget`, `_days_between`, `_iter_extra_fixtures`, `_player_injured_weeks`, `_player_suspended_matches`, `nextMatchPreview`, `disciplineRisks`, `setPieceAudit`, `trainingAudit`, and net loan wage calculation).
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css` with `INJ`/`SUSP` pitch badges, the `.match-dossier` strip, `(Cont.)`/`(Playoff)` tags, and loan wage/expiry display in the Squad Ledger.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.4.0 - 2026-12-28 — Cup Fixtures, Match Post-Mortems & Tactical Diagnostics
 
 Brings cup matches, compact match post-mortems, schema-63 tactical pitch coordinates, and five new tactical checks to both the CLI and drag-and-drop web app.
@@ -95,6 +121,34 @@ Fixes three false-positive warnings discovered during live career play so your A
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.4.0 - 2026-12-28 — Cup Fixtures, Match Post-Mortems & Tactical Diagnostics
+
+Brings cup matches, compact match post-mortems, schema-63 tactical pitch coordinates, and five new tactical checks to both the CLI and drag-and-drop web app.
+
+### Added
+
+- **Cup matches in recent results & upcoming fixtures** — Both played and upcoming domestic cup ties now appear alongside league fixtures (tagged with competition and cup stage without affecting league standings).
+- **Compact match post-mortem stats** — Recent results now capture formations (`shapes`), possession/shots/corners (`stats`), halftime splits (`firstHalf`), goal minutes, and best/worst user player ratings (with hover tooltips on the dashboard).
+- **Five new tactical detectors** — Flags crossed in-possession vs out-of-possession flanks (`outSlots`), style-fit mismatches against a stronger Plan B, unhappy/low-morale starters in the XI, healthy club captains omitted from the matchday squad, and stale opposition instructions targeting an older opponent.
+- **Snappy & `wlfJson` IndexedDB decoding** — Pure stdlib/vanilla-JS Snappy decompression and `wlfJson` support for live Electron IndexedDB blobs, while cleanly skipping/rejecting incremental `careerBook` delta checkpoints.
+
+### Fixed
+
+- **Custom tactical pitch coordinates on schema 63 saves** — Maps WLF's `width`/`depth` slot fields (with `x`/`y` fallback) so the tactical pitch plots your actual shape instead of hardcoded defaults, and adds `AM`/`AMC` fallback coordinates.
+- **Duplicate Linux Steam save candidates** — Deduplicates symlinked Steam paths (`~/.local/share/Steam` vs `~/.steam/steam`) during auto-discovery.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `_snappy_decompress`, `_read_leb128`, `_is_standalone_career`, `_iter_cup_fixtures`, `_build_recent_result_row`, and `_resolve_slot_coords` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored every change 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` to display `(Cup)` tags, post-mortem hover tooltips, and `AM`/`AMC` default pitch coordinates.
+- Added unit tests and Node parity tests in `tests/test_mvp.py` and `tests/test_web.py` covering Snappy `wlfJson` blobs, `careerBook` delta rejection, symlink deduplication, cup fixtures, post-mortem fields, schema-63 coordinates, and all five new tactical flags.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.3.1...v0.4.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.3.1...v0.4.0)
 
 ## v0.3.1 - 2026-12-27 — Smarter Ticket, Skill & Formation Checks
 

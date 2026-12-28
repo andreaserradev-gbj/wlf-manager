@@ -507,6 +507,146 @@ class TestWlfMvp(unittest.TestCase):
             cands = extract_wlf.find_save_candidates(None)
         self.assertEqual(len(cands), 1)
 
+    def test_wave1_loan_wages_transfer_budget_matchday_setpieces_and_training(self) -> None:
+        save = make_sample_save()
+        career = save["career"]
+        team = career["teams"][0]
+        squad = career["playersMap"]["t1"]
+
+        # Schema-63 dict transferBudget
+        team["transferBudget"] = {"window": "2026-07", "own": 1_250_499.6}
+        team["rivals"] = ["t2"]
+        team["familiarity"] = {"F:4-2-3-1": 95, "F:3-5-2": 42}
+        team["training"] = {
+            "template": "RECOVERY",
+            "focus": {
+                "endurance": 0.80,
+                "strength": 0.72,
+                "speed": 0.65,
+                "passing": 0.25,
+                "finishing": 0.20,
+                "crossing": 0.60,
+            },
+        }
+        team["facilities"] = {"training": {"risk": 1.24}}
+
+        # Loaned-in player with loanParentPays + expiring parent contract (must NOT appear in expiringContracts)
+        squad[1]["isLoan"] = True
+        squad[1]["loanFromTeamId"] = "t2"
+        squad[1]["loanParentPays"] = 200
+        squad[1]["loanEnd"] = "2027-06-30"
+        # Loaned-out player at t2 where user club pays 100/wk
+        career["playersMap"]["t2"].append({
+            "id": "lo1",
+            "name": "Loaned Out Kid",
+            "age": 20,
+            "role": "CM",
+            "rating": 64,
+            "potential": 76,
+            "wage": 300,
+            "loanFromTeamId": "t1",
+            "loanParentPays": 100,
+        })
+
+        # Unavailable starters (injured + suspended), yellow risk, and set-piece abilityProfile
+        squad[2]["energy"] = 95
+        squad[2]["injuredWeeks"] = 3
+        squad[2]["injury"] = {"type": "hamstring", "until": "2026-11-05", "weeksRemaining": 3, "reinjury": False}
+        squad[3]["suspendedMatches"] = 2
+        squad[4]["discipline"] = {"lg1": {"yellows": 4, "matchesLeft": 0}}
+        squad[5]["abilityProfile"] = {"values": {"crossing": 55, "freeKick": 50, "penalty": 52}}
+        squad[6]["abilityProfile"] = {"values": {"crossing": 84, "freeKick": 82, "penalty": 80}}
+
+        # Continental cup + playoff fixtures + strict referee + worn pitch + 2-day congestion
+        career["referees"] = [{"id": "ref_1", "name": "Strict Ref", "strictness": 0.85, "tolerance": 0.3, "advantage": 0.5}]
+        career["fixtures"][2]["date"] = "2026-10-20"
+        career["fixtures"][2]["weather"] = "rain"
+        career["fixtures"][2]["temp"] = 12
+        career["fixtures"][2]["pitch"] = 0.62
+        career["fixtures"][2]["refereeId"] = "ref_1"
+        career["cups"] = [
+            {
+                "id": "eur1",
+                "continental": "EUR1",
+                "fixtures": [
+                    {
+                        "id": "cont_1",
+                        "leagueId": "cup_eur1",
+                        "cupStage": "LEAGUE",
+                        "date": "2026-10-22",
+                        "homeTeamId": "t1",
+                        "awayTeamId": "t2",
+                        "played": False,
+                    }
+                ],
+            }
+        ]
+        career["divisionPlayoffs"] = {
+            "fixtures": [
+                {
+                    "id": "po_1",
+                    "leagueId": "po_lg1",
+                    "cupStage": "FINAL",
+                    "date": "2026-10-12",
+                    "homeTeamId": "t1",
+                    "awayTeamId": "t2",
+                    "played": True,
+                    "homeScore": 1,
+                    "awayScore": 0,
+                }
+            ]
+        }
+
+        career["tactics"]["aggression"] = "HARD"
+        career["tactics"]["buildUp"] = "SHORT"
+        career["tactics"]["planOpen"] = 0
+        career["tactics"]["planB"] = 1
+        career["tactics"]["plans"] = [
+            {"formation": "4-2-3-1", "cornerTakerId": "p6", "freeKickTakerId": "p12", "penaltyTakerId": "p7"},
+            {"formation": "3-5-2"},
+        ]
+
+        path = self.save_path.parent / "wave1.wlf"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(save, fh)
+
+        d = extract_wlf.extract_digest(path)
+
+        # 1) Net loan wages & transferBudget.own
+        expected_weekly = sum(p.get("wage", 0) for p in squad) - 200 + 100
+        self.assertEqual(d["finances"]["wageBillYearly"], round(expected_weekly * 52))
+        self.assertEqual(d["finances"]["transferBudget"], 1_250_500)
+        self.assertNotIn("Sam Leftback", {p["name"] for p in d["expiringContracts"]})
+
+        # 2) Playoff & continental fixtures + nextMatchPreview
+        self.assertEqual(d["recentResults"][0]["competitionType"], "playoff")
+        self.assertEqual(d["upcomingFixtures"][1]["competitionType"], "continental")
+        preview = d["nextMatchPreview"]
+        self.assertTrue(preview["isDerby"])
+        self.assertEqual(preview["daysUntil"], 5)
+        self.assertEqual(preview["daysToFollowing"], 2)
+        self.assertEqual(preview["referee"]["name"], "Strict Ref")
+        self.assertEqual(preview["pitchWear"], 0.62)
+
+        # 3) Matchday & tactical diagnostics
+        tflags = "\n".join(d["tactics"]["tacticalFlags"])
+        self.assertIn("Unavailable Starter: Chris Center injured (hamstring, 3w)", tflags)
+        self.assertIn("Unavailable Starter: Pat Stopper suspended (2 match(es))", tflags)
+        self.assertIn("Yellow Card Risk: Jamie Right on 4 yellows (lg1)", tflags)
+        self.assertIn("Strict Referee Risk: Strict Ref", tflags)
+        self.assertIn("Heavy Pitch Wear (62%)", tflags)
+        self.assertIn("Fixture Congestion: only 2 day(s)", tflags)
+        self.assertIn("Suboptimal Corner Taker: Jordan Mid (55) vs Taylor Play (84)", tflags)
+        self.assertIn("Set-Piece Taker Not in XI: Free Kick taker Leo Wonderkid", tflags)
+        self.assertIn("Low Plan B Familiarity: 3-5-2 at 42%", tflags)
+
+        # 4) Training load, neglected focus, and recovery template flags
+        gflags = "\n".join(d["growthAndDev"]["flags"])
+        self.assertIn("Neglected Training Focus: finishing, passing below 35%", gflags)
+        self.assertIn("Elevated Training Injury Risk: load risk at 1.24x", gflags)
+        self.assertIn("Recovery Training Active", gflags)
+        self.assertEqual(d["growthAndDev"]["trainingAudit"]["risk"], 1.24)
+
     def test_release_version_and_changelog_extraction(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         if str(scripts_dir) not in sys.path:

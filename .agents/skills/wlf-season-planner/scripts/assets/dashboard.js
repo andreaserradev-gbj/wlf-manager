@@ -419,21 +419,28 @@
           }
         }
         const classes = ["p-token"];
-        if (!p.isNaturalFit) classes.push("oop");
+        if (p.isUnavailable) classes.push("out");
+        else if (!p.isNaturalFit) classes.push("oop");
         else if ((p.rating || 0) >= xiAvg + 5) classes.push("elite");
-        if (p.isFatigued) classes.push("tired");
+        if (p.isFatigued && !p.isUnavailable) classes.push("tired");
         const el = document.createElement("div");
         el.className = classes.join(" ");
         el.style.left = x + "%";
         el.style.top = y + "%";
 
         const subSpans = [`<span>${esc(p.slot || p.naturalRole || "?")}</span>`];
-        if (p.energy != null && p.energy < 85) subSpans.push(`<span>${esc(p.energy)}%</span>`);
-        if (!p.isNaturalFit) subSpans.push(`<span title="Out of natural position (${esc(p.naturalRole || "?")})">OOP</span>`);
+        if (p.isUnavailable) {
+          subSpans.push(`<span title="Unavailable for next match">${p.injuredWeeks > 0 ? "INJ" : "SUSP"}</span>`);
+        } else {
+          if (p.energy != null && p.energy < 85) subSpans.push(`<span>${esc(p.energy)}%</span>`);
+          if (!p.isNaturalFit) subSpans.push(`<span title="Out of natural position (${esc(p.naturalRole || "?")})">OOP</span>`);
+        }
 
         const tooltipParts = [p.playerName];
         if (p.naturalRole) tooltipParts.push(`Natural ${p.naturalRole}`);
         if (p.slotInstruction) tooltipParts.push(p.slotInstruction);
+        if (p.injuredWeeks > 0) tooltipParts.push(`Injured ${p.injuredWeeks}w`);
+        if (p.suspendedMatches > 0) tooltipParts.push(`Suspended ${p.suspendedMatches}m`);
         if (p.energy != null) tooltipParts.push(`Energy ${p.energy}%`);
 
         el.title = tooltipParts.join(" — ");
@@ -577,7 +584,10 @@
           <tbody>
             ${recent.slice(0, 8).map((r) => {
               const cls = r.result === "W" ? "t-good" : (r.result === "D" ? "t-amber" : "t-red");
-              const cupLabel = r.competitionType === "cup" ? ` <span class="t-muted" style="font-size:11px">(Cup)</span>` : "";
+              const compTagMap = { cup: "(Cup)", continental: "(Cont.)", playoff: "(Playoff)" };
+              const cupLabel = compTagMap[r.competitionType]
+                ? ` <span class="t-muted" style="font-size:11px">${compTagMap[r.competitionType]}</span>`
+                : "";
               const tipParts = [];
               if (r.shapes && (r.shapes.us || r.shapes.opp)) tipParts.push(`Shapes ${r.shapes.us || "?"} vs ${r.shapes.opp || "?"}`);
               if (r.stats) tipParts.push(`Poss ${r.stats.possession ?? "?"}% · Shots ${r.stats.shots ?? "?"} (${r.stats.shotsOnTarget ?? "?"}) vs ${r.stats.oppShots ?? "?"} (${r.stats.oppShotsOnTarget ?? "?"})`);
@@ -599,11 +609,12 @@
         </table></div>
       ` : '<p class="empty-state">No recent results recorded.</p>';
 
+      const compPrefixMap = { cup: "Cup vs ", continental: "Cont. vs ", playoff: "Playoff vs " };
       const upItems = upcoming.map((u) => `
         <li>
           <span class="fixture-date">${esc(u.date)}</span>
           <span class="fixture-ha">${u.home ? "Home" : "Away"}</span>
-          <span>${u.competitionType === "cup" ? "Cup vs " : "vs "}<strong>${esc(u.opponent)}</strong></span>
+          <span>${compPrefixMap[u.competitionType] || "vs "}<strong>${esc(u.opponent)}</strong></span>
         </li>
       `);
       const frItems = friendlies.slice(0, 5).map((f) => {
@@ -618,6 +629,30 @@
           </li>
         `;
       });
+
+      const preview = DIGEST.nextMatchPreview;
+      let dossierHtml = "";
+      if (preview) {
+        const bits = [];
+        if (preview.isDerby) bits.push(badge("Derby", "b-amber"));
+        if (preview.behindClosedDoors) bits.push(badge("Closed doors", "b-red"));
+        if (preview.weather) {
+          bits.push(`<span>Weather: <strong>${esc(preview.weather)}${preview.temp != null ? ` ${esc(preview.temp)}°C` : ""}</strong></span>`);
+        }
+        if (preview.pitchWear != null) {
+          bits.push(`<span>Pitch wear: <strong>${Math.round(preview.pitchWear * 100)}%</strong></span>`);
+        }
+        if (preview.referee && preview.referee.name) {
+          const strictTxt = preview.referee.strictness != null ? ` (${Math.round(preview.referee.strictness * 100)}% strict)` : "";
+          bits.push(`<span>Ref: <strong>${esc(preview.referee.name)}</strong>${esc(strictTxt)}</span>`);
+        }
+        if (preview.daysToFollowing != null && preview.daysToFollowing <= 3) {
+          bits.push(badge(`${preview.daysToFollowing}d turnaround`, "b-amber"));
+        }
+        if (bits.length) {
+          dossierHtml = `<div class="match-dossier">${bits.join("")}</div>`;
+        }
+      }
 
       const hasFixtures = upItems.length || frItems.length;
 
@@ -634,6 +669,7 @@
           ${resHtml}
           ${hasFixtures ? `
             <div class="sub-band">Upcoming Fixtures</div>
+            ${dossierHtml}
             <ul class="fixture-list">${upItems.join("")}${frItems.join("")}</ul>
           ` : ""}
         </div>
@@ -706,11 +742,15 @@
         if (p.unsettled || p.transferRequest) statusParts.push(badge("Unhappy", "b-red"));
         if (p.isTransferListed) statusParts.push(badge("Listed", "b-red"));
         if (p.injuredWeeks > 0) statusParts.push(badge(`Inj ${p.injuredWeeks}w`, "b-red"));
+        if (p.suspendedMatches > 0) statusParts.push(badge(`Susp ${p.suspendedMatches}m`, "b-red"));
+        if (p.isLoan) statusParts.push(`<span class="t-muted" style="font-size:12px">Loan</span>`);
         if (p.individualGoal) {
           statusParts.push(`<span class="t-muted" style="font-size:12px">Focus: ${esc(p.individualGoal.group || "active")}</span>`);
         }
         const energyTxt = p.energy != null ? `${p.energy}%` : "—";
         const energyCls = p.energy != null && p.energy < 82 ? "energy-low" : "";
+        const wageShown = p.isLoan && p.clubWageYearly != null ? p.clubWageYearly : p.wageYearly;
+        const contractShown = p.isLoan && p.loanEnd ? `${p.loanEnd} (loan)` : (p.contractEnd || "—");
         return `
           <tr>
             <td><strong>${esc(p.name)}</strong>${p.foot ? ` <span class="t-dim" style="font-size:11.5px">${esc(p.foot)}</span>` : ""}</td>
@@ -720,9 +760,9 @@
             <td>${esc(p.potential != null ? p.potential : "—")}</td>
             <td class="${energyCls}">${esc(energyTxt)}</td>
             <td>${esc(p.morale)}</td>
-            <td>${fmtMoney(p.wageYearly)}</td>
+            <td>${fmtMoney(wageShown)}</td>
             <td>${fmtMoney(p.value)}</td>
-            <td>${esc(p.contractEnd || "—")}</td>
+            <td>${esc(contractShown)}</td>
             <td>${statusParts.join(" ") || '<span class="t-dim">—</span>'}</td>
           </tr>
         `;
