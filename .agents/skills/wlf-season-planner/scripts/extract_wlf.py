@@ -502,6 +502,9 @@ def player_stats_row(player: dict[str, Any], include_spoilers: bool = False) -> 
         if isinstance(raw_inj, dict)
         else None
     )
+    clauses = _safe_dict(player, "contractClauses")
+    rel_clause = _safe_dict(player, "releaseClause")
+    settled_raw = player.get("settled")
     row: dict[str, Any] = {
         "id": player.get("id"),
         "number": player.get("number"),
@@ -526,6 +529,11 @@ def player_stats_row(player: dict[str, Any], include_spoilers: bool = False) -> 
         "loanEnd": player.get("loanEnd"),
         "loanFromTeamId": player.get("loanFromTeamId"),
         "loanRole": player.get("loanRole"),
+        "rolePromise": clauses.get("rolePromise"),
+        "appearanceFee": clauses.get("appearanceFee"),
+        "releaseClauseFee": rel_clause.get("fee"),
+        "wageRefusals": player.get("wageRefusals") or 0,
+        "settled": round(settled_raw, 1) if isinstance(settled_raw, (int, float)) else None,
         "morale": round(player.get("morale") or 0),
         "energy": round(player.get("energy")) if player.get("energy") is not None else None,
         "injuredWeeks": player.get("injuredWeeks") or 0,
@@ -1518,6 +1526,65 @@ def analyze_growth(
                 "title": msg,
                 "desc": "Rotate in or manage playing-time expectations before morale drops.",
             })
+        clauses = _safe_dict(player, "contractClauses")
+        role_promise = clauses.get("rolePromise")
+        apps = player.get("matchesPlayed") or 0
+        curr_round = career.get("currentRound", 1)
+        if (
+            role_promise in ("STARTER", "KEY")
+            and _player_injured_weeks(player) == 0
+            and (bench_streak >= 3 or (curr_round >= 5 and apps < curr_round * 0.45))
+        ):
+            msg = f"Role Promise Risk: {player['name']} promised {role_promise} ({apps} apps, bench streak {bench_streak})"
+            dev_flags.append(msg)
+            structured_actions.append({
+                "id": f"dev:role-promise:{slugify(player['name'])}",
+                "tag": "Growth",
+                "severity": "warn",
+                "title": msg,
+                "desc": "Increase playing time or adjust squad role expectations before morale breaks.",
+            })
+
+    # Youth mentoring tracker
+    pid_to_name = {p.get("id"): p.get("name") for p in squad_raw if isinstance(p, dict)}
+    mentoring: list[dict[str, Any]] = []
+    for player in squad_raw:
+        yp = player.get("youthPlan")
+        if isinstance(yp, dict) and yp:
+            mentor_id = yp.get("mentorId")
+            mentoring.append({
+                "playerName": player.get("name"),
+                "age": player.get("age"),
+                "role": role_code(player),
+                "kind": yp.get("kind"),
+                "mentorName": pid_to_name.get(mentor_id, mentor_id),
+                "share": yp.get("share"),
+                "since": yp.get("since"),
+            })
+    mentoring.sort(key=lambda m: m.get("playerName") or "")
+
+    if not mentoring:
+        senior_groups = {
+            role_group(role_code(p))
+            for p in squad_raw
+            if (p.get("age") or 0) >= 26
+        }
+        eligible_u21s = [
+            p for p in squad_raw
+            if (p.get("age") or 99) <= 20
+            and ((p.get("potential") or 0) - (p.get("rating") or 0)) >= POT_GAP_STAR_THRESHOLD
+            and role_group(role_code(p)) in senior_groups
+        ]
+        if eligible_u21s:
+            msg = f"Youth Mentoring Unused: {len(eligible_u21s)} high-upside U21(s) have no mentor assigned"
+            dev_flags.append(msg)
+            structured_actions.append({
+                "id": "dev:mentoring-available",
+                "tag": "Growth",
+                "severity": "info",
+                "title": msg,
+                "desc": "Pair promising U21 players with experienced veterans in Training -> Youth Plan.",
+            })
 
     active_focus_count = sum(1 for row in growth_rows if row["goal"])
     if active_focus_count < MIN_FOCUS_SLOTS and len(squad_raw) >= MIN_FOCUS_SLOTS:
@@ -1605,7 +1672,126 @@ def analyze_growth(
         "flags": dev_flags,
         "activeFocusCount": active_focus_count,
         "trainingAudit": training_audit,
+        "mentoring": mentoring,
         "players": growth_rows,
+    }, structured_actions
+
+
+def analyze_loans(
+    career: dict[str, Any],
+    user_team_id: str,
+    squad_raw: list[dict[str, Any]],
+    players_map: dict[str, list[dict[str, Any]]],
+    teams_by_id: dict[str, dict[str, Any]],
+    xi_avg: float,
+    calendar_date: str,
+    season_year: int,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    curr_round = career.get("currentRound", 1)
+    loaned_out: list[dict[str, Any]] = []
+    loaned_in: list[dict[str, Any]] = []
+    loan_flags: list[str] = []
+    structured_actions: list[dict[str, str]] = []
+
+    for tid, plist in players_map.items():
+        if tid == user_team_id or not isinstance(plist, list):
+            continue
+        to_team = teams_by_id.get(tid, {}).get("name", tid)
+        for p in plist:
+            if not isinstance(p, dict) or p.get("loanFromTeamId") != user_team_id:
+                continue
+            rating = p.get("rating")
+            start_r = p.get("loanStartRating")
+            delta = (
+                rating - start_r
+                if isinstance(rating, (int, float)) and isinstance(start_r, (int, float))
+                else None
+            )
+            avg_r = p.get("averageRating")
+            mins = p.get("seasonMinutes") or 0
+            recall = bool(p.get("loanRecall"))
+            role = role_code(p)
+            row = {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "age": p.get("age"),
+                "role": role,
+                "roleGroup": role_group(role),
+                "rating": rating,
+                "potential": p.get("potential"),
+                "loanStartRating": start_r,
+                "ratingDelta": delta,
+                "toTeam": to_team,
+                "loanRole": p.get("loanRole"),
+                "loanEnd": p.get("loanEnd"),
+                "loanRecall": recall,
+                "loanParentPays": p.get("loanParentPays") or 0,
+                "apps": p.get("matchesPlayed") or 0,
+                "mins": mins,
+                "avgRating": round(avg_r, 2) if isinstance(avg_r, (int, float)) else None,
+            }
+            loaned_out.append(row)
+            if curr_round >= 4 and mins < 180 and recall:
+                msg = (
+                    f"Starved Loanee (Recallable): {row['name']} ({row['age']}yo, "
+                    f"{rating}/{row['potential']}) has {mins} mins at {to_team} — recall and re-loan"
+                )
+                loan_flags.append(msg)
+                structured_actions.append({
+                    "id": f"dev:loan-starved:{slugify(row['name'] or '')}",
+                    "tag": "Growth",
+                    "severity": "warn",
+                    "title": msg,
+                    "desc": "Recall this loaned-out prospect and find a club offering regular starts.",
+                })
+
+    for p in squad_raw:
+        if not (p.get("isLoan") or p.get("loanFromTeamId")):
+            continue
+        from_id = p.get("loanFromTeamId")
+        from_team = teams_by_id.get(from_id, {}).get("name", from_id) if from_id else None
+        role = role_code(p)
+        rating = p.get("rating")
+        loan_end = p.get("loanEnd")
+        row_in = {
+            "id": p.get("id"),
+            "name": p.get("name"),
+            "age": p.get("age"),
+            "role": role,
+            "roleGroup": role_group(role),
+            "rating": rating,
+            "potential": p.get("potential"),
+            "fromTeam": from_team,
+            "loanRole": p.get("loanRole"),
+            "loanEnd": loan_end,
+            "loanFeePaid": p.get("loanFeePaid") or 0,
+            "loanParentPays": p.get("loanParentPays") or 0,
+            "loanRecall": bool(p.get("loanRecall")),
+            "apps": p.get("matchesPlayed") or 0,
+            "mins": p.get("seasonMinutes") or 0,
+        }
+        loaned_in.append(row_in)
+        if (
+            isinstance(rating, (int, float))
+            and rating >= xi_avg - 2
+            and is_expiring_contract(loan_end, calendar_date, season_year)
+        ):
+            msg = f"Key Loan Ending: {row_in['name']} ({role}, OVR {rating}) returns to {from_team or 'parent club'} on {loan_end}"
+            loan_flags.append(msg)
+            structured_actions.append({
+                "id": f"mkt:loan-ending:{slugify(row_in['name'] or '')}",
+                "tag": "Market",
+                "severity": "warn",
+                "title": msg,
+                "desc": "Scout a permanent replacement or negotiate a loan extension before the summer window.",
+            })
+
+    loaned_out.sort(key=lambda x: (-(x.get("rating") or 0), x.get("name") or ""))
+    loaned_in.sort(key=lambda x: (-(x.get("rating") or 0), x.get("name") or ""))
+    return {
+        "loanedOut": loaned_out,
+        "loanedIn": loaned_in,
+        "flags": loan_flags,
     }, structured_actions
 
 
@@ -2037,8 +2223,18 @@ def extract_digest(
     )
     finances_digest, econ_actions = analyze_economy(career, team, total_wages_yearly, inbox_cutoff)
     market_digest, mkt_actions = analyze_market(squad, tactics_digest["lineup"])
+    loans_digest, loan_actions = analyze_loans(
+        career,
+        user_team_id,
+        squad_raw,
+        players_map,
+        teams_by_id,
+        market_digest["xiAvgRating"],
+        calendar_date,
+        season_year,
+    )
 
-    # Free agents (fog-of-war safe unless --spoilers)
+    # Free agents, fog-of-war-safe shortlist resolution, idle scouts & agent talks
     scouting = _safe_dict(career, "scouting")
     known_ids = set(_safe_dict(scouting, "known").keys())
     fa_candidates = []
@@ -2052,6 +2248,158 @@ def extract_digest(
         })
     fa_candidates.sort(key=lambda x: (-(x.get("rating") or 0), x.get("wageWeekly") or 0))
     fa_candidates = fa_candidates[:max_free_agents]
+
+    global_players: dict[str, tuple[dict[str, Any], str]] = {}
+    for tid, plist in players_map.items():
+        if not isinstance(plist, list):
+            continue
+        cname = teams_by_id.get(tid, {}).get("name", tid)
+        for p in plist:
+            if isinstance(p, dict) and p.get("id"):
+                global_players[p["id"]] = (p, cname)
+    for p in career.get("freeAgents") or []:
+        if isinstance(p, dict) and p.get("id") and p["id"] not in global_players:
+            global_players[p["id"]] = (p, "Free Agent")
+
+    raw_agent_talks = _safe_dict(career, "agentTalks")
+    agent_by_pid: dict[str, dict[str, Any]] = {}
+    agent_talks_summary: list[dict[str, Any]] = []
+    for talk in raw_agent_talks.values():
+        if not isinstance(talk, dict):
+            continue
+        pid = talk.get("playerId")
+        if not pid:
+            continue
+        pl_entry = global_players.get(pid)
+        pl_name = pl_entry[0].get("name") if pl_entry else pid
+        item = {
+            "playerId": pid,
+            "playerName": pl_name,
+            "matter": talk.get("matter"),
+            "locked": bool(talk.get("locked")),
+            "day": talk.get("day"),
+            "quotes": talk.get("quotes"),
+        }
+        agent_by_pid[pid] = item
+        agent_talks_summary.append(item)
+    agent_talks_summary.sort(key=lambda x: (x.get("day") or "", x.get("playerId") or ""), reverse=True)
+
+    target_ids: list[str] = []
+    seen_targets: set[str] = set()
+    for pid in career.get("shortlist") or []:
+        if isinstance(pid, str) and pid not in seen_targets:
+            seen_targets.add(pid)
+            target_ids.append(pid)
+    for wl in career.get("watchLists") or []:
+        if isinstance(wl, dict):
+            for pid in wl.get("ids") or []:
+                if isinstance(pid, str) and pid not in seen_targets:
+                    seen_targets.add(pid)
+                    target_ids.append(pid)
+
+    shortlist_resolved: list[dict[str, Any]] = []
+    for pid in target_ids:
+        entry = global_players.get(pid)
+        if not entry:
+            continue
+        p, club_name = entry
+        is_known = pid in known_ids
+        role = role_code(p)
+        if is_known or include_spoilers:
+            pot_val = p.get("potential") if include_spoilers else p.get("potentialBand")
+            c_end = p.get("contractEnd")
+            shortlist_resolved.append({
+                "id": pid,
+                "name": p.get("name"),
+                "club": club_name,
+                "age": p.get("age"),
+                "role": role,
+                "roleGroup": role_group(role),
+                "rating": p.get("rating"),
+                "potential": pot_val,
+                "wageYearly": round((p.get("wage") or 0) * 52),
+                "value": p.get("value") or 0,
+                "contractEnd": c_end,
+                "isExpiring": is_expiring_contract(c_end, calendar_date, season_year),
+                "scouted": is_known,
+                "agentTalk": agent_by_pid.get(pid),
+            })
+        else:
+            shortlist_resolved.append({
+                "id": pid,
+                "name": p.get("name"),
+                "club": club_name,
+                "age": p.get("age"),
+                "role": role,
+                "roleGroup": role_group(role),
+                "rating": None,
+                "potential": None,
+                "wageYearly": None,
+                "value": None,
+                "contractEnd": None,
+                "isExpiring": False,
+                "scouted": False,
+                "agentTalk": agent_by_pid.get(pid),
+            })
+    shortlist_resolved.sort(
+        key=lambda x: (not x["scouted"], -(x.get("rating") or 0), x.get("name") or "")
+    )
+
+    assignments = scouting.get("assignments") or []
+    active_assignments_count = sum(
+        1
+        for a in assignments
+        if isinstance(a, dict)
+        and not a.get("done")
+        and (not calendar_date or (a.get("endsOn") or "") > calendar_date)
+    )
+    completed_assignments_count = len(assignments) - active_assignments_count
+    if len(assignments) > 0 and active_assignments_count == 0:
+        msg = f"Scouting Idle: all {len(assignments)} assignment(s) finished — send scouts out"
+        market_digest["marketNeeds"].append(msg)
+        mkt_actions.append({
+            "id": "mkt:scouting-idle",
+            "tag": "Market",
+            "severity": "info",
+            "title": msg,
+            "desc": "Open Scouting -> Assignments to dispatch scouts to target leagues or regions.",
+        })
+
+    # Release clause poaching risk for own non-loan players
+    clause_actions: list[dict[str, str]] = []
+    for p in squad:
+        fee = p.get("releaseClauseFee")
+        val = p.get("value") or 0
+        if not p["isLoan"] and isinstance(fee, (int, float)) and fee > 0 and val > 0 and fee <= val * 1.25:
+            msg = f"Release Clause Risk: {p['name']} clause {round(fee):,} € is close to market value ({round(val):,} €)"
+            clause_actions.append({
+                "id": f"contract:release-clause:{slugify(p['name'])}",
+                "tag": "Contract",
+                "severity": "warn",
+                "title": msg,
+                "desc": "Renegotiate contract to raise or remove the release clause before clubs trigger it.",
+            })
+
+    # Active promises from career.contacts.promises
+    active_promises = [
+        {
+            "kind": pr.get("kind"),
+            "given": pr.get("given"),
+            "to": pr.get("to"),
+            "fixtureId": pr.get("fixtureId"),
+        }
+        for pr in (_safe_dict(career, "contacts").get("promises") or [])
+        if isinstance(pr, dict) and not pr.get("settled") and pr.get("state") == "RUNS"
+    ]
+    active_promises.sort(key=lambda x: (x.get("given") or "", x.get("kind") or ""), reverse=True)
+
+    raw_negotiations = career.get("negotiations")
+    if isinstance(raw_negotiations, list):
+        negotiations_list = raw_negotiations
+    elif isinstance(raw_negotiations, dict):
+        negotiations_list = list(raw_negotiations.values())
+    else:
+        negotiations_list = []
 
     # Manager contract & abilities
     manager = _safe_dict(career, "manager")
@@ -2095,7 +2443,9 @@ def extract_digest(
         })
     action_items.extend(tac_actions)
     action_items.extend(dev_actions)
+    action_items.extend(loan_actions)
     action_items.extend(econ_actions)
+    action_items.extend(clause_actions)
     for player in renewal_priorities[:4]:
         action_items.append({
             "id": f"contract:{slugify(player['name'])}:{player['contractEnd'] or ''}",
@@ -2104,7 +2454,7 @@ def extract_digest(
             "title": f"Contract decision: {player['name']} ({player['role']}, {player['rating']}/{player['potential']})",
             "desc": f"Expires {player['contractEnd']} · {player['wageYearly']:,} €/yr",
         })
-    action_items.extend(mkt_actions[:4])
+    action_items.extend(mkt_actions[:5])
 
     league_display = league.get("name") or league.get("shortName") or team.get("leagueId")
     league_total_rounds = league.get("totalRounds") or career.get("totalRounds")
@@ -2158,6 +2508,7 @@ def extract_digest(
                 "freePoints": free_points,
                 "earnedLog": skills.get("earned"),
             },
+            "activePromises": active_promises,
         },
         "actionItems": action_items,
         "seasonReview": career.get("seasonReview"),
@@ -2165,6 +2516,7 @@ def extract_digest(
         "tactics": tactics_digest,
         "training": team.get("training"),
         "growthAndDev": growth_digest,
+        "loans": loans_digest,
         "preseason": {
             "season": preseason.get("season"),
             "camp": preseason.get("camp"),
@@ -2203,11 +2555,15 @@ def extract_digest(
         },
         "scouting": {
             "knownCount": len(known_ids),
-            "assignments": scouting.get("assignments") or [],
+            "assignments": assignments,
+            "activeAssignmentsCount": active_assignments_count,
+            "completedAssignmentsCount": completed_assignments_count,
             "watchLists": career.get("watchLists") or [],
             "shortlist": career.get("shortlist") or [],
+            "shortlistResolved": shortlist_resolved,
+            "agentTalks": agent_talks_summary,
             "incomingOffers": career.get("incomingOffers") or [],
-            "negotiations": career.get("negotiations") or [],
+            "negotiations": negotiations_list,
         },
         "freeAgentHighlights": fa_candidates,
         "recentInboxAlerts": inbox_alerts[:30],

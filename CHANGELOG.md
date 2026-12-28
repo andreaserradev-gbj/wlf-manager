@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.6.0 - 2026-12-28 — Loan Army Tracker, Fog-of-War Shortlist Hub & Promise Governance
+
+Adds loaned-out/loaned-in tracking with recall alerts, a fog-of-war-safe shortlist & scouting hub, role/media promise governance, release-clause poaching checks, and youth mentoring audits to both the CLI and web app.
+
+### Added
+
+- **Loan Army tracker (`loans`)** — Scans all clubs for players loaned out from your club (tracking apps, minutes, rating growth, and recall eligibility) alongside loaned-in players, flagging starved recallable loanees (`< 180` mins) and key loaned-in starters returning at season end.
+- **Fog-of-war-safe Shortlist Tracker (`scouting.shortlistResolved`)** — Resolves `shortlist` and `watchLists` IDs against `scouting.known`, surfacing club, role, OVR, value, Bosman expiry badges, and `agentTalks` quotes for scouted targets while masking unscouted attributes.
+- **Idle scouting alert** — Counts active vs finished `scouting.assignments` and alerts when all scout missions have completed and scouts are sitting idle.
+- **Role promises, release clauses, adaptation & youth mentoring** — Flags underused `STARTER`/`KEY` `contractClauses.rolePromise` players, release clauses close to market value (`<= 1.25x`), active media/board promises (`contacts.promises`), adapting signings (`settled < 80%`), and unused U21 youth mentoring (`youthPlan`).
+
+### Fixed
+
+- **Normalized `scouting.negotiations` parity** — Normalizes dict-backed schema-63 `negotiations` to a list across both Python and JS extractors.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `analyze_loans` / `analyzeLoans`, shortlist/watchlist resolution, `agentTalks` summary, idle assignment detection, release-clause/role-promise/mentoring checks, and `manager.activePromises` in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Updated `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` with Loan Army, Shortlist Tracker, and `Clause`/`Adapting` squad indicators.
+- Updated `.agents/skills/wlf-season-planner/references/game-mechanics.md` and `SKILL.md`, and added Python + Node parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.5.0 - 2026-12-28 — Matchday Dossier, Net Loan Wages & Training Load Audits
 
 Fixes schema-63 transfer budget and loan-wage accounting while adding pre-match dossiers, unavailable/yellow-card starter checks, set-piece taker audits, playoff/continental fixtures, and training-load alerts across both the CLI and web app.
