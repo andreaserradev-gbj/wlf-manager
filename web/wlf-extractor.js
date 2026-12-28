@@ -1073,6 +1073,560 @@
     ];
   }
 
+  function makeSplitBucket() {
+    return {
+      P: 0,
+      W: 0,
+      D: 0,
+      L: 0,
+      GF: 0,
+      GA: 0,
+      xGF: 0.0,
+      xGA: 0.0,
+      xgMatches: 0,
+    };
+  }
+
+  function finalizeSplitBucket(raw) {
+    const p = raw.P;
+    const ppg = p > 0 ? pyRound((raw.W * 3 + raw.D) / p, 2) : 0.0;
+    const hasXg = raw.xgMatches > 0;
+    const xgf = hasXg ? pyRound(raw.xGF, 2) : null;
+    const xga = hasXg ? pyRound(raw.xGA, 2) : null;
+    const gaDiff = hasXg ? pyRound(raw.GA - raw.xGA, 2) : null;
+    return {
+      P: p,
+      W: raw.W,
+      D: raw.D,
+      L: raw.L,
+      GF: raw.GF,
+      GA: raw.GA,
+      xGF: xgf,
+      xGA: xga,
+      gaDiff,
+      ppg,
+    };
+  }
+
+  function analyzeSeasonPerformance(career, userTeamId, userLeagueId, teamsById, playersMap) {
+    if (!userLeagueId) return [null, []];
+
+    const standingsAcc = {};
+    const teamShotsAcc = {};
+    const userFixtures = [];
+
+    for (const fx of career.fixtures || []) {
+      if (!isPlainObject(fx) || fx.played !== true) continue;
+      if (getOrNull(fx, "leagueId") !== userLeagueId) continue;
+      const homeId = fx.homeTeamId || fx.homeId;
+      const awayId = fx.awayTeamId || fx.awayId;
+      if (!homeId || !awayId) continue;
+
+      const [homeScore, awayScore, homeXg, awayXg] = parseFixtureScoreXg(fx);
+      const hStats = safeDict(fx, "homeStats");
+      const aStats = safeDict(fx, "awayStats");
+
+      const sides = [
+        [homeId, homeScore, awayScore, homeXg, awayXg, aStats],
+        [awayId, awayScore, homeScore, awayXg, homeXg, hStats],
+      ];
+      for (const [sideId, gf, ga, xgf, xga, oppStats] of sides) {
+        if (!standingsAcc[sideId]) {
+          const teamObj = teamsById[sideId] || {};
+          standingsAcc[sideId] = {
+            teamId: sideId,
+            team: teamObj.name !== undefined ? teamObj.name : sideId,
+            P: 0,
+            W: 0,
+            D: 0,
+            L: 0,
+            GF: 0,
+            GA: 0,
+            PTS: 0,
+            xGF: 0.0,
+            xGA: 0.0,
+            xgMatches: 0,
+          };
+        }
+        const row = standingsAcc[sideId];
+        row.P += 1;
+        row.GF += gf;
+        row.GA += ga;
+        if (xgf != null && xga != null) {
+          row.xGF = pyRound(row.xGF + xgf, 2);
+          row.xGA = pyRound(row.xGA + xga, 2);
+          row.xgMatches += 1;
+        }
+        if (gf > ga) {
+          row.W += 1;
+          row.PTS += 3;
+        } else if (gf === ga) {
+          row.D += 1;
+          row.PTS += 1;
+        } else {
+          row.L += 1;
+        }
+
+        const oppSot = oppStats.shotsOnTarget;
+        if (isNumber(oppSot)) {
+          if (!teamShotsAcc[sideId]) teamShotsAcc[sideId] = { ga: 0, sot: 0 };
+          teamShotsAcc[sideId].ga += ga;
+          teamShotsAcc[sideId].sot += Math.trunc(oppSot);
+        }
+      }
+
+      if (homeId === userTeamId || awayId === userTeamId) {
+        userFixtures.push(fx);
+      }
+    }
+
+    if (!userFixtures.length || !standingsAcc[userTeamId]) {
+      return [null, []];
+    }
+
+    userFixtures.sort((a, b) => {
+      const da = cmpStr(a.date || "", b.date || "");
+      if (da !== 0) return da;
+      const ma = typeof a.matchday === "number" && Number.isInteger(a.matchday) ? a.matchday : 0;
+      const mb = typeof b.matchday === "number" && Number.isInteger(b.matchday) ? b.matchday : 0;
+      if (ma !== mb) return ma - mb;
+      return cmpStr(a.id || "", b.id || "");
+    });
+
+    const standingsRows = Object.values(standingsAcc);
+    standingsRows.sort((a, b) => {
+      if (a.PTS !== b.PTS) return b.PTS - a.PTS;
+      const gdA = a.GF - a.GA;
+      const gdB = b.GF - b.GA;
+      if (gdA !== gdB) return gdB - gdA;
+      if (a.GF !== b.GF) return b.GF - a.GF;
+      return cmpStr(a.team, b.team);
+    });
+    const rankByTeam = {};
+    for (let i = 0; i < standingsRows.length; i++) {
+      rankByTeam[standingsRows[i].teamId] = i + 1;
+    }
+
+    const leagueSize = standingsRows.length;
+    const userRow = standingsAcc[userTeamId];
+    const actualRank = rankByTeam[userTeamId] != null ? rankByTeam[userTeamId] : null;
+    const hasXg = userRow.xgMatches > 0;
+
+    let xgdRank = null;
+    let xgfRank = null;
+    let xgaRank = null;
+    if (hasXg) {
+      const xgTeams = standingsRows.filter((r) => r.xgMatches > 0);
+      const byXgd = xgTeams.slice().sort((a, b) => {
+        const da = a.xGF - a.xGA;
+        const db = b.xGF - b.xGA;
+        if (da !== db) return db - da;
+        if (a.xGF !== b.xGF) return b.xGF - a.xGF;
+        return cmpStr(a.team, b.team);
+      });
+      const byXgf = xgTeams.slice().sort((a, b) => (a.xGF !== b.xGF ? b.xGF - a.xGF : cmpStr(a.team, b.team)));
+      const byXga = xgTeams.slice().sort((a, b) => (a.xGA !== b.xGA ? a.xGA - b.xGA : cmpStr(a.team, b.team)));
+      const iXgd = byXgd.findIndex((r) => r.teamId === userTeamId);
+      const iXgf = byXgf.findIndex((r) => r.teamId === userTeamId);
+      const iXga = byXga.findIndex((r) => r.teamId === userTeamId);
+      xgdRank = iXgd >= 0 ? iXgd + 1 : null;
+      xgfRank = iXgf >= 0 ? iXgf + 1 : null;
+      xgaRank = iXga >= 0 ? iXga + 1 : null;
+    }
+
+    const srEntries = [];
+    for (const [tid, st] of Object.entries(teamShotsAcc)) {
+      if (st.sot > 0) {
+        const sr = ((st.sot - st.ga) / st.sot) * 100.0;
+        srEntries.push([sr, tid]);
+      }
+    }
+    srEntries.sort((a, b) => {
+      if (a[0] !== b[0]) return b[0] - a[0];
+      const ta = standingsAcc[a[1]] ? standingsAcc[a[1]].team : a[1];
+      const tb = standingsAcc[b[1]] ? standingsAcc[b[1]].team : b[1];
+      return cmpStr(ta, tb);
+    });
+    const srIdx = srEntries.findIndex((e) => e[1] === userTeamId);
+    const saveRateRank = srIdx >= 0 ? srIdx + 1 : null;
+    const leagueAvgSr = srEntries.length
+      ? pyRound(srEntries.reduce((sum, e) => sum + e[0], 0) / srEntries.length, 1)
+      : null;
+
+    const userSquad = Array.isArray(playersMap[userTeamId]) ? playersMap[userTeamId] : [];
+    const userGks = userSquad.filter(
+      (p) => isPlainObject(p) && p.id && roleGroup(roleCode(p)) === "GK"
+    );
+    const gkAcc = {};
+
+    const homeBucket = makeSplitBucket();
+    const awayBucket = makeSplitBucket();
+    const tierCut1 = Math.floor((leagueSize + 2) / 3);
+    const tierCut2 = Math.floor((2 * leagueSize + 2) / 3);
+    const tierBuckets = {
+      top: { label: `Top ${tierCut1}`, P: 0, W: 0, D: 0, L: 0 },
+      mid: { label: `Mid (#${tierCut1 + 1}-#${tierCut2})`, P: 0, W: 0, D: 0, L: 0 },
+      bottom: { label: `Bottom ${leagueSize - tierCut2}`, P: 0, W: 0, D: 0, L: 0 },
+    };
+
+    const formAcc = {};
+    let prevForm = null;
+    let switchCount = 0;
+
+    let longestWin = 0;
+    let curWin = 0;
+    let longestUnbeaten = 0;
+    let curUnbeaten = 0;
+    let longestWinless = 0;
+    let curWinless = 0;
+    let blownLeads = 0;
+    let wonXgNoWin = 0;
+    let wonXgLost = 0;
+    let lateGoalsConceded = 0;
+    let totalGoalEventsConceded = 0;
+
+    let shotsFor = 0;
+    let shotsAgainst = 0;
+    let sotFor = 0;
+    let sotAgainst = 0;
+    let gaWithStats = 0;
+    let possSum = 0.0;
+    let possCount = 0;
+
+    for (const fx of userFixtures) {
+      const homeId = fx.homeTeamId || fx.homeId;
+      const awayId = fx.awayTeamId || fx.awayId;
+      const isHome = homeId === userTeamId;
+      const sideKey = isHome ? "home" : "away";
+      const oppId = isHome ? awayId : homeId;
+
+      const [homeScore, awayScore, homeXg, awayXg] = parseFixtureScoreXg(fx);
+      const gf = isHome ? homeScore : awayScore;
+      const ga = isHome ? awayScore : homeScore;
+      const xgf = isHome ? homeXg : awayXg;
+      const xga = isHome ? awayXg : homeXg;
+      const res = gf > ga ? "W" : (gf === ga ? "D" : "L");
+
+      if (res === "W") {
+        curWin += 1;
+        curUnbeaten += 1;
+        curWinless = 0;
+      } else if (res === "D") {
+        curWin = 0;
+        curUnbeaten += 1;
+        curWinless += 1;
+      } else {
+        curWin = 0;
+        curUnbeaten = 0;
+        curWinless += 1;
+      }
+      if (curWin > longestWin) longestWin = curWin;
+      if (curUnbeaten > longestUnbeaten) longestUnbeaten = curUnbeaten;
+      if (curWinless > longestWinless) longestWinless = curWinless;
+
+      if (xgf != null && xga != null && xgf - xga >= 0.3 && res !== "W") {
+        wonXgNoWin += 1;
+        if (res === "L") wonXgLost += 1;
+      }
+
+      const bucket = isHome ? homeBucket : awayBucket;
+      bucket.P += 1;
+      bucket[res] += 1;
+      bucket.GF += gf;
+      bucket.GA += ga;
+      if (xgf != null && xga != null) {
+        bucket.xGF = pyRound(bucket.xGF + xgf, 2);
+        bucket.xGA = pyRound(bucket.xGA + xga, 2);
+        bucket.xgMatches += 1;
+      }
+
+      const oppRank = oppId ? rankByTeam[oppId] : null;
+      if (oppRank != null && leagueSize >= 6) {
+        const tKey = oppRank <= tierCut1 ? "top" : (oppRank <= tierCut2 ? "mid" : "bottom");
+        tierBuckets[tKey].P += 1;
+        tierBuckets[tKey][res] += 1;
+      }
+
+      const hStats = safeDict(fx, "homeStats");
+      const aStats = safeDict(fx, "awayStats");
+      const usS = isHome ? hStats : aStats;
+      const oppS = isHome ? aStats : hStats;
+      if (!isEmptyObj(usS) && !isEmptyObj(oppS)) {
+        if (isNumber(usS.shots)) shotsFor += Math.trunc(usS.shots);
+        if (isNumber(oppS.shots)) shotsAgainst += Math.trunc(oppS.shots);
+        if (isNumber(usS.shotsOnTarget)) sotFor += Math.trunc(usS.shotsOnTarget);
+        if (isNumber(oppS.shotsOnTarget)) {
+          sotAgainst += Math.trunc(oppS.shotsOnTarget);
+          gaWithStats += ga;
+        }
+        if (isNumber(usS.possession)) {
+          possSum += Number(usS.possession);
+          possCount += 1;
+        }
+      }
+
+      const ratingsMap = safeDict(fx, "playerRatings");
+      const minutesMap = safeDict(fx, "playerMinutes");
+      const oppSotVal = !isEmptyObj(oppS) ? oppS.shotsOnTarget : null;
+      for (const gk of userGks) {
+        const gid = gk.id;
+        const playedGk =
+          Object.prototype.hasOwnProperty.call(ratingsMap, gid) ||
+          (isNumber(minutesMap[gid]) && minutesMap[gid] > 0);
+        if (!playedGk) continue;
+        if (!gkAcc[gid]) {
+          gkAcc[gid] = {
+            playerId: gid,
+            name: gk.name !== undefined ? gk.name : gid,
+            rating: getOrNull(gk, "rating"),
+            matches: 0,
+            ga: 0,
+            xGA: 0.0,
+            xgMatches: 0,
+            sotAgainst: 0,
+            gaWithStats: 0,
+            ratSum: 0.0,
+            ratCount: 0,
+          };
+        }
+        const grec = gkAcc[gid];
+        grec.matches += 1;
+        grec.ga += ga;
+        if (xga != null) {
+          grec.xGA = pyRound(grec.xGA + xga, 2);
+          grec.xgMatches += 1;
+        }
+        if (isNumber(oppSotVal)) {
+          grec.sotAgainst += Math.trunc(oppSotVal);
+          grec.gaWithStats += ga;
+        }
+        const rval = ratingsMap[gid];
+        if (isNumber(rval)) {
+          grec.ratSum += Number(rval);
+          grec.ratCount += 1;
+        }
+      }
+
+      if (Array.isArray(fx.events)) {
+        let myG = 0;
+        let oppG = 0;
+        let led = false;
+        for (const ev of fx.events) {
+          if (!isPlainObject(ev)) continue;
+          if (ev.type === "GOAL" || ev.type === "PENALTY_GOAL" || ev.type === "OWN_GOAL") {
+            if (ev.teamId === userTeamId) {
+              myG += 1;
+              if (myG > oppG) led = true;
+            } else {
+              oppG += 1;
+              totalGoalEventsConceded += 1;
+              if (isNumber(ev.minute) && ev.minute >= 75) {
+                lateGoalsConceded += 1;
+              }
+            }
+          }
+        }
+        if (led && res !== "W") blownLeads += 1;
+      }
+
+      const obSide = safeDict(safeDict(fx, "openingBoard"), sideKey);
+      const shapesRaw = safeDict(fx, "shapes");
+      const shape = obSide.withBall || shapesRaw[sideKey];
+      if (typeof shape === "string" && shape) {
+        if (prevForm != null && shape !== prevForm) switchCount += 1;
+        prevForm = shape;
+        if (!formAcc[shape]) formAcc[shape] = makeSplitBucket();
+        const fb = formAcc[shape];
+        fb.P += 1;
+        fb[res] += 1;
+        fb.GF += gf;
+        fb.GA += ga;
+        if (xgf != null && xga != null) {
+          fb.xGF = pyRound(fb.xGF + xgf, 2);
+          fb.xGA = pyRound(fb.xGA + xga, 2);
+          fb.xgMatches += 1;
+        }
+      }
+    }
+
+    const goalkeepersOut = Object.values(gkAcc)
+      .sort((a, b) => (a.matches !== b.matches ? b.matches - a.matches : cmpStr(a.name, b.name)))
+      .map((grec) => {
+        const hasGkXg = grec.xgMatches > 0;
+        const srVal =
+          grec.sotAgainst > 0
+            ? pyRound(((grec.sotAgainst - grec.gaWithStats) / grec.sotAgainst) * 100.0, 1)
+            : null;
+        return {
+          playerId: grec.playerId,
+          name: grec.name,
+          rating: grec.rating,
+          matches: grec.matches,
+          ga: grec.ga,
+          xGA: hasGkXg ? pyRound(grec.xGA, 2) : null,
+          gaDiff: hasGkXg ? pyRound(grec.ga - grec.xGA, 2) : null,
+          sotAgainst: grec.sotAgainst,
+          saveRatePct: srVal,
+          avgRating: grec.ratCount > 0 ? pyRound(grec.ratSum / grec.ratCount, 2) : null,
+        };
+      });
+
+    const formationsOut = Object.entries(formAcc)
+      .sort((a, b) => (a[1].P !== b[1].P ? b[1].P - a[1].P : cmpStr(a[0], b[0])))
+      .map(([shape, fb]) => {
+        const finFb = finalizeSplitBucket(fb);
+        return {
+          formation: shape,
+          matches: finFb.P,
+          W: finFb.W,
+          D: finFb.D,
+          L: finFb.L,
+          ppg: finFb.ppg,
+          GF: finFb.GF,
+          GA: finFb.GA,
+          xGF: finFb.xGF,
+          xGA: finFb.xGA,
+          gaDiff: finFb.gaDiff,
+        };
+      });
+
+    const homeFin = finalizeSplitBucket(homeBucket);
+    const awayFin = finalizeSplitBucket(awayBucket);
+
+    let vsTiersOut = null;
+    if (leagueSize >= 6) {
+      vsTiersOut = {};
+      for (const k of ["top", "mid", "bottom"]) {
+        const tb = tierBuckets[k];
+        const p = tb.P;
+        vsTiersOut[k] = {
+          label: tb.label,
+          P: p,
+          W: tb.W,
+          D: tb.D,
+          L: tb.L,
+          ppg: p > 0 ? pyRound((tb.W * 3 + tb.D) / p, 2) : 0.0,
+        };
+      }
+    }
+
+    const saveRatePct =
+      sotAgainst > 0 ? pyRound(((sotAgainst - gaWithStats) / sotAgainst) * 100.0, 1) : null;
+    const avgPoss = possCount > 0 ? pyRound(possSum / possCount, 1) : null;
+
+    const gfTotal = userRow.GF;
+    const gaTotal = userRow.GA;
+    const xgfTotal = hasXg ? pyRound(userRow.xGF, 2) : null;
+    const xgaTotal = hasXg ? pyRound(userRow.xGA, 2) : null;
+    const gfDiff = hasXg ? pyRound(gfTotal - userRow.xGF, 2) : null;
+    const gaDiff = hasXg ? pyRound(gaTotal - userRow.xGA, 2) : null;
+    const xgdVal = hasXg ? pyRound(userRow.xGF - userRow.xGA, 2) : null;
+
+    const perfFlags = [];
+    const perfActions = [];
+    const playedN = userFixtures.length;
+
+    if (
+      playedN >= 5 &&
+      sotAgainst >= 15 &&
+      saveRatePct != null &&
+      leagueAvgSr != null &&
+      saveRatePct <= leagueAvgSr - 5.0 &&
+      gaDiff != null &&
+      gaDiff >= 4.0
+    ) {
+      const rankTxt = saveRateRank != null ? `#${saveRateRank}/${srEntries.length}, ` : "";
+      const msg = `Shot-Stopping Leak: ${pyFloatStr(saveRatePct)}% save rate vs ${pyFloatStr(leagueAvgSr)}% league avg (${rankTxt}+${pyFloatStr(gaDiff)} GA over xGA)`;
+      perfFlags.push(msg);
+      perfActions.push({
+        id: "perf:save-rate-leak",
+        tag: "Tactics",
+        severity: "warn",
+        title: msg,
+        desc: "Upgrade or rotate goalkeeper, put a high-upside GK on Individual Focus, and reduce open counter chances.",
+      });
+    }
+
+    if (
+      homeFin.P >= 4 &&
+      awayFin.P >= 4 &&
+      homeFin.ppg - awayFin.ppg >= 0.65 &&
+      awayFin.gaDiff != null &&
+      awayFin.gaDiff >= 4.0
+    ) {
+      const msg = `Away Vulnerability: ${awayFin.W}W-${awayFin.D}D-${awayFin.L}L away (${pyFloatStr(awayFin.ppg)} PPG, +${pyFloatStr(awayFin.gaDiff)} GA over xGA) vs ${pyFloatStr(homeFin.ppg)} PPG at home`;
+      perfFlags.push(msg);
+      perfActions.push({
+        id: "perf:away-collapse",
+        tag: "Tactics",
+        severity: "warn",
+        title: msg,
+        desc: "Use a more conservative Plan B away from home (mid block / holding fullback) to cut transition goals.",
+      });
+    }
+
+    if (playedN >= 8 && switchCount >= 4) {
+      const msg = `Formation Churn: ${switchCount} mid-season shape switches across ${formationsOut.length} formations — hurts tactical familiarity`;
+      perfFlags.push(msg);
+      perfActions.push({
+        id: "perf:formation-churn",
+        tag: "Tactics",
+        severity: "info",
+        title: msg,
+        desc: "Stick to one primary formation and one neighboring Plan B so pattern familiarity stays high.",
+      });
+    }
+
+    const diagnostics = {
+      played: playedN,
+      actualRank,
+      leagueSize,
+      xgdRank,
+      xgfRank,
+      xgaRank,
+      gf: gfTotal,
+      ga: gaTotal,
+      xGF: xgfTotal,
+      xGA: xgaTotal,
+      gfDiff,
+      gaDiff,
+      xGD: xgdVal,
+      shotStopping: {
+        shotsFor,
+        shotsAgainst,
+        sotFor,
+        sotAgainst,
+        avgPossession: avgPoss,
+        saveRatePct,
+        leagueAvgSaveRatePct: leagueAvgSr,
+        saveRateRank,
+        saveRateLeagueSize: srEntries.length,
+        goalkeepers: goalkeepersOut,
+      },
+      streaks: {
+        longestWin,
+        longestUnbeaten,
+        longestWinless,
+        blownLeads,
+        wonXgNoWin,
+        wonXgLost,
+        lateGoalsConceded,
+        totalGoalEventsConceded,
+      },
+      homeAway: {
+        home: homeFin,
+        away: awayFin,
+      },
+      vsTiers: vsTiersOut,
+      formations: {
+        switchCount,
+        breakdown: formationsOut,
+      },
+      flags: perfFlags,
+    };
+    return [diagnostics, perfActions];
+  }
+
   function resolveSlotCoords(slotObj) {
     const rawX = getOrNull(slotObj, "x");
     const rawY = getOrNull(slotObj, "y");
@@ -1527,6 +2081,74 @@
       setPieceAudit = spResults;
     }
 
+    // Tactical slider contradiction checks (year-round, including pre-season)
+    const tacLine = String(tactics.line || "").toUpperCase();
+    const tacDefPlan = String(tactics.defencePlan || "").toUpperCase();
+    const tacPress = String(tactics.pressing || "").toUpperCase();
+    const tacTempo = String(tactics.tempo || "").toUpperCase();
+    const tacBuildup = String(tactics.buildUp || "").toUpperCase();
+    const tacAttack = String(tactics.attackPlan || "").toUpperCase();
+    const primaryStyle = String(styleFit.style || "").toUpperCase();
+
+    if ((tacLine === "HIGH" || tacDefPlan === "HIGH_BLOCK") && (tacPress === "LOW" || tacPress === "MID")) {
+      const lineLbl = tacLine === "HIGH" ? "HIGH line" : "HIGH_BLOCK";
+      const msg = `Tactical Exposure: ${lineLbl} paired with ${tacPress} pressing — leaves space in behind without ball pressure`;
+      tacticalFlags.push(msg);
+      structuredActions.push({
+        id: "tac:high-line-mid-press",
+        tag: "Tactics",
+        severity: "warn",
+        title: msg,
+        desc: "Raise pressing to HIGH when holding a high line, or drop the defensive line to MID/LOW to cut counter-attacks.",
+      });
+    }
+
+    const lbAttacking = lineupSummary.some(
+      (row) =>
+        (row.slot === "LB" || row.slot === "LWB") &&
+        typeof row.slotInstruction === "string" &&
+        row.slotInstruction.toLowerCase().includes("attack")
+    );
+    const rbAttacking = lineupSummary.some(
+      (row) =>
+        (row.slot === "RB" || row.slot === "RWB") &&
+        typeof row.slotInstruction === "string" &&
+        row.slotInstruction.toLowerCase().includes("attack")
+    );
+    if (tacLine === "HIGH" && lbAttacking && rbAttacking) {
+      const msg = "Flank Exposure: HIGH defensive line with both fullbacks on attack — vulnerable on transitions";
+      tacticalFlags.push(msg);
+      structuredActions.push({
+        id: "tac:high-line-attack-fbs",
+        tag: "Tactics",
+        severity: "warn",
+        title: msg,
+        desc: "Set at least one fullback to hold/support or drop the defensive line in away and tough matches.",
+      });
+    }
+
+    if (primaryStyle === "PRESS" && tacTempo === "SLOW" && (tacBuildup === "SHORT" || tacAttack === "POSITIONAL")) {
+      const msg = "Style Clash: PRESS identity paired with SLOW positional build-up — slows transitions after turnovers";
+      tacticalFlags.push(msg);
+      structuredActions.push({
+        id: "tac:style-slider-clash",
+        tag: "Tactics",
+        severity: "info",
+        title: msg,
+        desc: "Raise tempo to NORMAL/FAST to punish turnovers, or switch your primary style to POSSESSION.",
+      });
+    } else if (primaryStyle === "POSSESSION" && tacTempo === "FAST" && tacBuildup === "DIRECT") {
+      const msg = "Style Clash: POSSESSION identity paired with FAST direct build-up — gives the ball away too quickly";
+      tacticalFlags.push(msg);
+      structuredActions.push({
+        id: "tac:style-slider-clash",
+        tag: "Tactics",
+        severity: "info",
+        title: msg,
+        desc: "Switch build-up toward SHORT/MIXED with calmer tempo, or align primary style with direct play.",
+      });
+    }
+
     // Plan B formation familiarity check
     const planBIdx = tactics.planB;
     if (
@@ -1559,9 +2181,11 @@
       mentality: getOrNull(tactics, "mentality"),
       aggression: getOrNull(tactics, "aggression"),
       attackPlan: getOrNull(tactics, "attackPlan"),
+      defencePlan: getOrNull(tactics, "defencePlan"),
       buildUp: getOrNull(tactics, "buildUp"),
       tempo: getOrNull(tactics, "tempo"),
       line: getOrNull(tactics, "line"),
+      width: getOrNull(tactics, "width"),
       pressing: getOrNull(tactics, "pressing"),
       captain:
         captainId != null && Object.prototype.hasOwnProperty.call(pidToName, captainId)
@@ -3296,6 +3920,13 @@
       teamsById,
       playersMap
     );
+    const [seasonDiagnostics, perfActions] = analyzeSeasonPerformance(
+      career,
+      userTeamId,
+      getOrNull(team, "leagueId"),
+      teamsById,
+      playersMap
+    );
     const nextOpponentId = upcoming.length ? getOrNull(upcoming[0], "opponentId") : null;
     const [tacticsDigest, tacActions] = analyzeTactics(
       career,
@@ -3630,6 +4261,7 @@
       });
     }
     actionItems.push(...tacActions);
+    actionItems.push(...perfActions);
     actionItems.push(...devActions);
     actionItems.push(...loanActions);
     actionItems.push(...econActions);
@@ -3738,6 +4370,7 @@
         friendlyOffers,
       },
       leagueStandings,
+      seasonDiagnostics,
       recentResults,
       upcomingFixtures: upcoming,
       nextMatchPreview,

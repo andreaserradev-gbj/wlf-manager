@@ -1130,6 +1130,70 @@ tbody tr.selected .row-cue {
   color: var(--text-secondary);
 }
 
+/* ================= SEASON PERFORMANCE DIAGNOSTICS ================= */
+.diag-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border);
+}
+
+.diag-cell {
+  padding: 11px 14px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diag-cell:last-child { border-right: none; }
+
+.diag-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.diag-val {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.diag-val.good { color: var(--accent); }
+.diag-val.warn { color: var(--warn); }
+.diag-val.danger { color: var(--danger); }
+
+.diag-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.diag-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
+}
+
+.diag-foot strong {
+  color: var(--text-primary);
+  font-family: var(--mono);
+}
+
+@media (max-width: 1100px) {
+  .diag-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diag-cell { border-bottom: 1px solid var(--border); }
+  .diag-cell:nth-child(2n) { border-right: none; }
+}
+
 /* ================= MOBILE TOPBAR & RESPONSIVE DRAWERS ================= */
 .mobile-nav {
   display: none;

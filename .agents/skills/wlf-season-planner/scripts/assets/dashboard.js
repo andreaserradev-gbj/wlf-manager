@@ -226,6 +226,7 @@
         <div class="surface" data-el="dispatch-card"></div>
         <div style="display:flex;flex-direction:column;gap:18px" data-el="pulse-right"></div>
       </div>
+      <div class="grid-2" data-el="pulse-diagnostics" style="display:none"></div>
     </div>
 
     <!-- VIEW 2: TACTICS -->
@@ -1052,6 +1053,124 @@
       </div>
     `;
 
+    // Pulse Season Performance Diagnostics (only when league matches have been played)
+    const sdiag = DIGEST.seasonDiagnostics || null;
+    const pulseDiagEl = $('[data-el="pulse-diagnostics"]');
+    if (pulseDiagEl && sdiag && sdiag.played > 0) {
+      const ss = sdiag.shotStopping || {};
+      const st = sdiag.streaks || {};
+      const ha = sdiag.homeAway || {};
+      const hRec = ha.home || {};
+      const aRec = ha.away || {};
+      const fmtSigned = (v) => (v == null ? "—" : `${v > 0 ? "+" : ""}${Number(v).toFixed(1)}`);
+      const fmtXgPair = (g, xg) => (xg != null ? `${g} (${Number(xg).toFixed(1)})` : String(g));
+      const gaDiffCls = sdiag.gaDiff != null ? (sdiag.gaDiff >= 4 ? "danger" : (sdiag.gaDiff <= -3 ? "good" : "")) : "";
+      const srCls =
+        ss.saveRatePct != null && ss.leagueAvgSaveRatePct != null
+          ? (ss.saveRatePct <= ss.leagueAvgSaveRatePct - 5 ? "danger" : (ss.saveRatePct >= ss.leagueAvgSaveRatePct + 3 ? "good" : ""))
+          : "";
+      const gks = ss.goalkeepers || [];
+
+      const splitRows = [
+        { label: "Home", rec: hRec, hasXg: true },
+        { label: "Away", rec: aRec, hasXg: true },
+      ];
+      if (sdiag.vsTiers) {
+        for (const key of ["top", "mid", "bottom"]) {
+          const t = sdiag.vsTiers[key];
+          if (t && t.P > 0) splitRows.push({ label: t.label, rec: t, hasXg: false });
+        }
+      }
+
+      pulseDiagEl.style.display = "";
+      pulseDiagEl.innerHTML = `
+        <div class="surface">
+          <div class="surface-head">
+            <h3>xG &amp; Shot-Stopping Audit</h3>
+            <span class="surface-meta">${esc(sdiag.played)} league matches</span>
+          </div>
+          <div class="diag-strip">
+            <div class="diag-cell">
+              <span class="diag-label">Actual vs xGD</span>
+              <span class="diag-val">#${esc(sdiag.actualRank || "—")}${sdiag.xgdRank != null ? ` / #${esc(sdiag.xgdRank)}` : ""}</span>
+              <span class="diag-sub">${sdiag.xGD != null ? `xGD ${fmtSigned(sdiag.xGD)}` : `GF ${esc(sdiag.gf)} / GA ${esc(sdiag.ga)}`}${sdiag.xgaRank != null ? ` · xGA #${esc(sdiag.xgaRank)}` : ""}</span>
+            </div>
+            <div class="diag-cell">
+              <span class="diag-label">GA vs xGA</span>
+              <span class="diag-val ${gaDiffCls}">${fmtSigned(sdiag.gaDiff)}</span>
+              <span class="diag-sub">${esc(sdiag.ga)} GA vs ${sdiag.xGA != null ? Number(sdiag.xGA).toFixed(1) : "—"} xGA</span>
+            </div>
+            <div class="diag-cell">
+              <span class="diag-label">Team Save %</span>
+              <span class="diag-val ${srCls}">${ss.saveRatePct != null ? `${ss.saveRatePct}%` : "—"}</span>
+              <span class="diag-sub">${ss.leagueAvgSaveRatePct != null ? `Avg ${ss.leagueAvgSaveRatePct}%` : "No shot data"}${ss.saveRateRank != null ? ` (#${esc(ss.saveRateRank)}/${esc(ss.saveRateLeagueSize)})` : ""}</span>
+            </div>
+            <div class="diag-cell">
+              <span class="diag-label">Result Variance</span>
+              <span class="diag-val ${(st.blownLeads || 0) >= 4 ? "warn" : ""}">${esc(st.blownLeads || 0)} blown leads</span>
+              <span class="diag-sub">${esc(st.wonXgNoWin || 0)} won-xG non-wins · ${esc(st.lateGoalsConceded || 0)} late GA (75'+)</span>
+            </div>
+          </div>
+          ${gks.length ? `
+            <div class="table-scroll"><table>
+              <thead><tr><th>Goalkeeper</th><th>P</th><th>GA</th><th>xGA</th><th>Diff</th><th>Save %</th><th>Avg</th><th></th></tr></thead>
+              <tbody>
+                ${gks.map((g) => {
+                  const dCls = g.gaDiff != null ? (g.gaDiff >= 3 ? "t-red" : (g.gaDiff <= -2 ? "t-good" : "")) : "";
+                  return `<tr class="clickable" data-gk-id="${esc(g.playerId)}">
+                    <td><strong>${esc(g.name)}</strong>${g.rating != null ? ` <span class="t-dim">${esc(g.rating)}</span>` : ""}</td>
+                    <td style="font-family:var(--mono)">${esc(g.matches)}</td>
+                    <td style="font-family:var(--mono)">${esc(g.ga)}</td>
+                    <td style="font-family:var(--mono)">${g.xGA != null ? Number(g.xGA).toFixed(1) : "—"}</td>
+                    <td style="font-family:var(--mono)" class="${dCls}">${fmtSigned(g.gaDiff)}</td>
+                    <td style="font-family:var(--mono)">${g.saveRatePct != null ? `${g.saveRatePct}%` : "—"}</td>
+                    <td style="font-family:var(--mono)">${g.avgRating != null ? Number(g.avgRating).toFixed(2) : "—"}</td>
+                    <td class="row-cue">&#8250;</td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table></div>
+          ` : ""}
+        </div>
+
+        <div class="surface">
+          <div class="surface-head">
+            <h3>Splits &amp; Streaks</h3>
+            <span class="surface-meta">Home / Away &amp; opponent tiers</span>
+          </div>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Split</th><th>Record</th><th>PPG</th><th>GF (xGF)</th><th>GA (xGA)</th></tr></thead>
+            <tbody>
+              ${splitRows.map(({ label, rec, hasXg }) => {
+                const ppg = rec.ppg != null ? Number(rec.ppg).toFixed(2) : "—";
+                const ppgCls = rec.ppg >= 1.7 ? "t-good" : (rec.ppg < 1.0 && rec.P >= 3 ? "t-red" : "");
+                return `<tr>
+                  <td><strong>${esc(label)}</strong></td>
+                  <td style="font-family:var(--mono)">${esc(rec.W || 0)}W-${esc(rec.D || 0)}D-${esc(rec.L || 0)}L</td>
+                  <td style="font-family:var(--mono)" class="${ppgCls}"><strong>${ppg}</strong></td>
+                  <td style="font-family:var(--mono)">${hasXg ? esc(fmtXgPair(rec.GF || 0, rec.xGF)) : "—"}</td>
+                  <td style="font-family:var(--mono)">${hasXg ? esc(fmtXgPair(rec.GA || 0, rec.xGA)) : "—"}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>
+          <div class="diag-foot">
+            <span>Max win streak: <strong>${esc(st.longestWin || 0)}</strong></span>
+            <span>Unbeaten: <strong>${esc(st.longestUnbeaten || 0)}</strong></span>
+            <span>Winless: <strong class="${(st.longestWinless || 0) >= 5 ? "t-red" : ""}">${esc(st.longestWinless || 0)}</strong></span>
+            ${ss.avgPossession != null ? `<span>Avg possession: <strong>${ss.avgPossession}%</strong></span>` : ""}
+          </div>
+        </div>
+      `;
+
+      pulseDiagEl.querySelectorAll("[data-gk-id]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          const sq = squadById[tr.dataset.gkId];
+          if (sq) inspectSquadPlayer(sq, "League Shot-Stopping Audit");
+        });
+      });
+    }
+
     // ================= VIEW 2: TACTICS =================
     const styleFit = tactics.styleFit || {};
     const fam = tactics.familiarity || {};
@@ -1060,7 +1179,7 @@
     const activeFormFam = tactics.formation && fam[`F:${tactics.formation}`] != null ? fam[`F:${tactics.formation}`] : null;
 
     $('[data-el="tactics-title"]').textContent = `Tactics · ${tactics.formation || "XI"}`;
-    $('[data-el="tactics-sub"]').textContent = `${tactics.mentality || "Balanced"} · Tempo: ${tactics.tempo || "—"} · Pressing: ${tactics.pressing || "—"} · Style: ${styleFit.style || "—"}${fitPct != null ? ` (${fitPct}%)` : ""}`;
+    $('[data-el="tactics-sub"]').textContent = `${tactics.mentality || "Balanced"} · Line: ${tactics.line || "—"} · Pressing: ${tactics.pressing || "—"} · Tempo: ${tactics.tempo || "—"} · Style: ${styleFit.style || "—"}${fitPct != null ? ` (${fitPct}%)` : ""}`;
 
     const pitchEl = $('[data-el="pitch"]');
     const lineup = tactics.lineup || [];
@@ -1129,6 +1248,9 @@
         return `<div class="kv-row"><dt>${esc(lbl)}</dt><dd>${assTxt}${bestTxt}</dd></div>`;
       }).join("");
 
+    const formDiag = sdiag && sdiag.formations ? sdiag.formations : null;
+    const formRows = formDiag && Array.isArray(formDiag.breakdown) ? formDiag.breakdown : [];
+
     $('[data-el="tactics-side"]').innerHTML = `
       <div class="surface">
         <div class="surface-head">
@@ -1139,6 +1261,32 @@
           ${tacFlags.length ? `<ul class="flag-list">${tacFlags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : '<p class="empty-state" style="padding:0">No tactical, fatigue, or discipline issues flagged.</p>'}
         </div>
       </div>
+      ${formRows.length ? `
+        <div class="surface">
+          <div class="surface-head">
+            <h3>Formation Stability</h3>
+            ${badge(`${formDiag.switchCount || 0} switch${formDiag.switchCount === 1 ? "" : "es"}`, (formDiag.switchCount || 0) >= 4 ? "b-amber" : "b-slate")}
+          </div>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Shape</th><th>P</th><th>W-D-L</th><th>PPG</th><th>GF (xGF)</th><th>GA (xGA)</th></tr></thead>
+            <tbody>
+              ${formRows.map((f) => {
+                const ppgCls = f.ppg >= 1.6 ? "t-good" : (f.ppg < 1.1 && f.matches >= 3 ? "t-red" : "");
+                const gfTxt = f.xGF != null ? `${f.GF} (${Number(f.xGF).toFixed(1)})` : String(f.GF);
+                const gaTxt = f.xGA != null ? `${f.GA} (${Number(f.xGA).toFixed(1)})` : String(f.GA);
+                return `<tr>
+                  <td><strong>${esc(f.formation)}</strong></td>
+                  <td style="font-family:var(--mono)">${esc(f.matches)}</td>
+                  <td style="font-family:var(--mono)">${esc(f.W)}-${esc(f.D)}-${esc(f.L)}</td>
+                  <td style="font-family:var(--mono)" class="${ppgCls}"><strong>${Number(f.ppg).toFixed(2)}</strong></td>
+                  <td style="font-family:var(--mono)">${esc(gfTxt)}</td>
+                  <td style="font-family:var(--mono)">${esc(gaTxt)}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>
+        </div>
+      ` : ""}
       ${spRows ? `
         <div class="surface">
           <div class="surface-head"><h3>Set-Piece Takers</h3></div>

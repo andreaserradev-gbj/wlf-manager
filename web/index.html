@@ -150,20 +150,20 @@
 
           <dl class="capability-list">
             <div>
-              <dt>Tactics &amp; XI</dt>
-              <dd>Spot out-of-position starters, footedness mismatches, and fatigued players.</dd>
+              <dt>Tactics &amp; season audit</dt>
+              <dd>Spot tactical contradictions, formation churn, xG vs. shot-stopping leaks, and away dips.</dd>
             </div>
             <div>
               <dt>Squad &amp; renewals</dt>
-              <dd>Filter expiring contracts, high-upside youth, and unhappy or listed players.</dd>
+              <dd>Filter expiring contracts, high-upside youth, loaned-out players, and unhappy or listed depth.</dd>
             </div>
             <div>
-              <dt>Growth &amp; economy</dt>
-              <dd>Flag capped focuses, starved prospects, wage ratios, and stadium fill.</dd>
+              <dt>Market &amp; scouting</dt>
+              <dd>Scan all markets fog-of-war safe and pin open-market leads to a scout observation queue.</dd>
             </div>
             <div>
-              <dt>AI export</dt>
-              <dd>Download a compact <code>digest.json</code> with optional name redaction.</dd>
+              <dt>Finances &amp; AI export</dt>
+              <dd>Audit cash runway, sell-ons, and ticket pricing, or download <code>digest.json</code> with redaction.</dd>
             </div>
           </dl>
         </section>
@@ -181,17 +181,19 @@
             </div>
           </div>
 
-          <div class="path-bar">
-            <code class="path-text" id="os-path-text"></code>
-            <button type="button" class="copy-btn" id="btn-copy-path">
-              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-              <span id="copy-path-label">Copy path</span>
-            </button>
+          <div class="helper-body">
+            <div class="path-bar">
+              <code class="path-text" id="os-path-text"></code>
+              <button type="button" class="copy-btn" id="btn-copy-path">
+                <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+                <span id="copy-path-label">Copy path</span>
+              </button>
+            </div>
+            <p class="helper-hint" id="os-path-note"></p>
           </div>
-          <p class="helper-hint" id="os-path-note"></p>
         </section>
       </main>
 

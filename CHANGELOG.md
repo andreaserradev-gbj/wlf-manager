@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 <!-- LOCAL-RELEASES-START -->
 
+## v0.10.0 - 2026-12-28 — Season Performance Diagnostics & Dark Workbench Landing Page
+
+Adds automatic xG vs. shot-stopping audits, home/away and opponent-tier splits, formation-churn tracking, and year-round tactical contradiction alerts to both the CLI and web dashboards, and brings the browser web app's landing page into the dark tactical workbench theme.
+
+### Added
+
+- **xG & Shot-Stopping Audit (`seasonDiagnostics`)** — Compares actual league rank against xGD, xGF, and xGA ranks, tracks team save rate vs. league average, breaks down GA vs. xGA and save % per goalkeeper (clickable to inspect in the right pane), and counts blown leads, won-xG non-wins, and late goals conceded (`75'+`).
+- **Home/Away, Opponent-Tier Splits & Streak Tracker** — Surfaces Home vs. Away PPG and xG swings alongside Top/Mid/Bottom-third opponent records, longest win/unbeaten/winless streaks, and average possession directly in the Pulse workspace.
+- **Formation Stability & PPG-by-Shape Table** — Counts mid-season formation switches from match history and ranks every formation used by PPG, GF (xGF), and GA (xGA) in the Tactics workspace, flagging excessive shape churn.
+- **Year-Round Tactical Contradiction Alerts** — Automatically flags high defensive lines paired with low/mid pressing, high lines with both fullbacks on attack, and style-identity vs. tempo/build-up clashes (such as `PRESS` with slow positional play) in both pre-season and mid-season saves.
+
+### Changed
+
+- **Unified Dark Tactical Workbench Landing Page** — Restyled the browser web app's dropzone, header, capability grid, OS save-path helper, and utility bar (`web/app.css` & `web/index.html`) using the exact dark slate and emerald design tokens from `dashboard.css`.
+
+<details>
+<summary>Technical details</summary>
+
+- Added `analyze_season_performance` / `analyzeSeasonPerformance`, `seasonDiagnostics` digest section, `defencePlan`/`width` tactical fields, and slider-contradiction checks (`tac:high-line-mid-press`, `tac:high-line-attack-fbs`, `tac:style-slider-clash`) in `.agents/skills/wlf-season-planner/scripts/extract_wlf.py` and mirrored 1:1 in `web/wlf-extractor.js`.
+- Added the Pulse `xG & Shot-Stopping Audit`, `Splits & Streaks`, and Tactics `Formation Stability` views in `.agents/skills/wlf-season-planner/scripts/assets/dashboard.js` and `dashboard.css`, plus Season Performance Diagnostics output in `--summary`.
+- Rewrote `web/app.css` and refined `web/index.html` to reuse `dashboard.css` dark workbench variables seamlessly across landing and open-dashboard states.
+- Added unit and Python↔JS parity tests in `tests/test_mvp.py` and `tests/test_web.py`.
+
+</details>
+
 ## v0.9.0 - 2026-12-28 — Command Rail + Split Inspector Dark UI Remake
 
 Replaces the single-page vertical scroll dashboard with a dark tactical desktop workbench featuring a fixed left Command Rail, 6 focused workspaces, and a master-detail right Inspector pane.
@@ -205,6 +230,28 @@ Fixes three false-positive warnings discovered during live career play so your A
 <!-- LOCAL-RELEASES-END -->
 
 <!-- GITHUB-RELEASES-START -->
+
+## v0.9.0 - 2026-12-28 — Command Rail + Split Inspector Dark UI Remake
+
+Replaces the single-page vertical scroll dashboard with a dark tactical desktop workbench featuring a fixed left Command Rail, 6 focused workspaces, and a master-detail right Inspector pane.
+
+### Changed
+
+- **Command Rail Navigation (`Pulse`, `Tactics`, `Squad`, `Dev & Loans`, `Market`, `Club`)** — Organizes every diagnostic domain into 6 dedicated URL-synced views (`?view=...`) with exception-only badge counts, a persistent To-Scout queue shortcut, and keyboard shortcuts (`1`–`6` to switch views, `/` to search, `Esc` to reset inspector).
+- **Master-Detail Split Inspector Pane** — Clicking any starter on the tactical pitch, squad player, recent match result, youth prospect, loanee, or Market Scanner target opens a full dossier on the right without modals or 11-column horizontal scrolling.
+- **Unified Market & Action Deep-Links** — Merges Positional Depth Audit (as clickable role filters), Shortlist Tracker, and the 8-channel Market Scanner into one Market view; Action Dispatch items now jump straight to their destination view with relevant filters pre-applied.
+- **Dark Tactical Workbench Theme** — Styled both standalone `--html` dashboards and the browser web app's sticky utility bar (`body.has-dashboard`) in matching dark slate surfaces with emerald/amber/rose/sky semantic cues.
+
+<details>
+<summary>Technical details</summary>
+
+- Rewrote `.agents/skills/wlf-season-planner/scripts/assets/dashboard.css` and `dashboard.js` with the 3-pane Command Rail + Workspace + Inspector architecture, exact digest field bindings (`slotX`/`slotY`, `playerName`, `isNaturalFit`, `setPieceAudit`, `xG`, `mentoring`, `loans`), match post-mortem inspector, and responsive drawer breakpoints (`<= 1200px` and `<= 880px`).
+- Updated `web/app.css` so the sticky `.utility-bar` switches seamlessly to dark styling when `body.has-dashboard` is active while preserving the landing page theme.
+
+</details>
+
+---
+**Try it:** [Web App (Drag & Drop)](https://andreaserradev-gbj.github.io/wlf-manager/) · **CLI:** `python3 wlf.py --out local/digest.json --html` · **Full Changelog:** [`v0.8.0...v0.9.0`](https://github.com/andreaserradev-gbj/wlf-manager/compare/v0.8.0...v0.9.0)
 
 ## v0.8.0 - 2026-12-28 — All-Market Player Scanner & Scout Observation Queue
 
